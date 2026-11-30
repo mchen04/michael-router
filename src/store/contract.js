@@ -26,6 +26,7 @@ export const STORE_METHODS = Object.freeze([
   'setCooldown',
   'addUsage',
   'readUsage',
+  'readUsageSummary',
   'appendEvent',
   'listEvents',
 ]);
@@ -92,8 +93,9 @@ export function checkCount(n) {
  *   getCooldown: (provider: string, nowMs: number) => Promise<{untilMs: number, reason: string} | null>,
  *   setCooldown: (provider: string, untilMs: number, reason: string) => Promise<void>,
  *   addUsage: (day: string, entries: {provider: string, model: string, metric: string, value: number}[],
- *     options: {retainFromDay: string}) => Promise<void>,
+ *     options: {retainFromDay: string}) => Promise<void>,  // also purges a bounded batch of older rows
  *   readUsage: (fromDay: string, toDay: string) => Promise<{day: string, provider: string, model: string, metric: string, value: number}[]>,
+ *   readUsageSummary: (fromDay: string, toDay: string) => Promise<{provider: string, model: string, metric: string, value: number}[]>,
  *   appendEvent: (json: string, max: number) => Promise<void>,
  *   listEvents: (max: number) => Promise<string[]>,
  *   close?: () => Promise<void>,

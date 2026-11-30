@@ -113,7 +113,7 @@ export async function unsetKey(ctx) {
 /** GET /control/usage?days=N | ?since=YYYY-MM-DD @param {any} ctx */
 export async function usage(ctx) {
   const { from, to, days } = usageDays(ctx.url.searchParams, ctx.now());
-  return jsonResponse(200, { from, to, days: days.length, ...aggregateUsage(await ctx.store.readUsage(from, to)) });
+  return jsonResponse(200, { from, to, days: days.length, ...aggregateUsage(await ctx.store.readUsageSummary(from, to)) });
 }
 
 /** GET /control/errors?limit=N&kind=auth|upstream|gateway @param {any} ctx */

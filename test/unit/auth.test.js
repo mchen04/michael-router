@@ -78,6 +78,70 @@ test('authenticator caches only verified credentials, at most 4', async () => {
   assert.equal(calls, 3, 'second correct check is a cache hit');
 });
 
+test('concurrent checks with the same credential share one scrypt', async () => {
+  const parsed = parsePasswordHash(await hashPassword(PASSWORD, FAST_SCRYPT));
+  let calls = 0;
+  /** @type {(value?: unknown) => void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const auth = createAuthenticator({
+    passwordHash: parsed,
+    verifyPassword: async (p, presented) => {
+      calls++;
+      await gate;
+      return verifyPassword(p, presented);
+    },
+  });
+  const pending = [auth.check(PASSWORD), auth.check(PASSWORD), auth.check(PASSWORD)];
+  assert.equal(calls, 1, 'one scrypt for three concurrent checks');
+  release();
+  assert.deepEqual(await Promise.all(pending), [true, true, true]);
+  assert.equal(await auth.check(PASSWORD), true);
+  assert.equal(calls, 1, 'the verified credential is cached');
+});
+
+test('concurrent wrong guesses with the same value share one scrypt but are not cached', async () => {
+  const parsed = parsePasswordHash(await hashPassword(PASSWORD, FAST_SCRYPT));
+  let calls = 0;
+  /** @type {(value?: unknown) => void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const auth = createAuthenticator({
+    passwordHash: parsed,
+    verifyPassword: async (p, presented) => {
+      calls++;
+      await gate;
+      return verifyPassword(p, presented);
+    },
+  });
+  const pending = [auth.check(WRONG_PASSWORD), auth.check(WRONG_PASSWORD)];
+  assert.equal(calls, 1);
+  release();
+  assert.deepEqual(await Promise.all(pending), [false, false]);
+  assert.equal(await auth.check(WRONG_PASSWORD), false);
+  assert.equal(calls, 2, 'a wrong credential is verified again');
+});
+
+test('different concurrent guesses are not shared', async () => {
+  const parsed = parsePasswordHash(await hashPassword(PASSWORD, FAST_SCRYPT));
+  let calls = 0;
+  /** @type {(value?: unknown) => void} */
+  let release = () => {};
+  const gate = new Promise((resolve) => { release = resolve; });
+  const auth = createAuthenticator({
+    passwordHash: parsed,
+    verifyPassword: async (p, presented) => {
+      calls++;
+      await gate;
+      return verifyPassword(p, presented);
+    },
+  });
+  const pending = [auth.check('guess-one'), auth.check('guess-two')];
+  assert.equal(calls, 2);
+  release();
+  assert.deepEqual(await Promise.all(pending), [false, false]);
+});
+
 test('plaintext ROUTER_PASSWORD mode: exact match only, compared as HMAC digests, scrypt never runs', async () => {
   let calls = 0;
   const auth = createAuthenticator({

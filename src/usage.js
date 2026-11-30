@@ -96,19 +96,23 @@ function finish(row) {
  *   store rows (any days); malformed ones are skipped
  */
 export function aggregateUsage(counters) {
-  /** @type {Map<string, Record<string, any>>} */
+  // provider -> model -> row: no serialised keys, so a 12k-counter window costs no string building.
+  /** @type {Map<string, Map<string, Record<string, any>>>} */
   const rows = new Map();
   for (const c of counters) {
     if (!c || typeof c !== 'object') continue;
     const { provider, model, metric, value } = c;
     if (typeof provider !== 'string' || typeof model !== 'string' || typeof metric !== 'string') continue;
     if (!Number.isSafeInteger(value) || !METRIC_NAME.test(metric) || RESERVED.has(metric)) continue;
-    const id = JSON.stringify([provider, model]);
-    let row = rows.get(id);
-    if (!row) rows.set(id, (row = newRow({ provider, model })));
+    let byModel = rows.get(provider);
+    if (!byModel) rows.set(provider, (byModel = new Map()));
+    let row = byModel.get(model);
+    if (!row) byModel.set(model, (row = newRow({ provider, model })));
     row[metric] = (row[metric] ?? 0) + /** @type {number} */ (value);
   }
-  const sorted = [...rows.values()].sort((a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model));
+  const sorted = [];
+  for (const byModel of rows.values()) for (const row of byModel.values()) sorted.push(row);
+  sorted.sort((a, b) => a.provider.localeCompare(b.provider) || a.model.localeCompare(b.model));
   /** @type {Map<string, Record<string, any>>} */
   const byProvider = new Map();
   const totals = newRow({});

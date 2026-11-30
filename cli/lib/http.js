@@ -1,7 +1,10 @@
 // HTTP client for the router: base URL rules, bearer auth, timeouts, redirect refusal and the
 // mapping of failures to exit codes (DESIGN §9) using `x-router-error-source` and the error envelope.
 import { Buffer } from 'node:buffer';
+import http from 'node:http';
+import https from 'node:https';
 import { performance } from 'node:perf_hooks';
+import { Readable } from 'node:stream';
 import { VERSION } from '../../src/version.js';
 import { providerLabel } from './providers.js';
 import { CliError, EXIT, usageError } from './errors.js';
@@ -122,13 +125,23 @@ export function networkError(err, origin, timeoutMs, midway = false) {
     return new CliError(`${origin} answered with a redirect; mrouter never follows redirects (check the URL)`, EXIT.NETWORK);
   }
   if (midway) return new CliError(`the connection to ${origin} broke before the response was complete`, EXIT.NETWORK, { code: 'connection_broken' });
-  const code = typeof e?.cause?.code === 'string' ? ` (${clean(e.cause.code)})` : '';
+  const code = typeof (e?.cause?.code ?? e?.code) === 'string' ? ` (${clean(e.cause?.code ?? e.code)})` : '';
   return new CliError(`cannot reach ${origin}${code}`, EXIT.NETWORK);
+}
+
+/** @param {import('node:http').IncomingHttpHeaders} raw */
+function headerBag(raw) {
+  /** @type {Map<string, string>} */
+  const map = new Map();
+  for (const [name, value] of Object.entries(raw)) {
+    if (value !== undefined) map.set(name.toLowerCase(), Array.isArray(value) ? value.join(', ') : String(value));
+  }
+  return { get: (/** @type {string} */ name) => map.get(name.toLowerCase()) ?? null };
 }
 
 /**
  * Read a response body fully, noting when the first byte arrived.
- * @param {Response} res
+ * @param {{body: ReadableStream<Uint8Array> | null}} res
  * @param {number} t0 performance.now() at request start
  */
 async function readTimed(res, t0) {
@@ -144,6 +157,54 @@ async function readTimed(res, t0) {
 }
 
 /**
+ * Send one request with node:http(s) — no fetch, whose first call loads undici (~35 ms per CLI
+ * process). The timer covers the response body as well, so a slow body still times out; any 3xx
+ * is refused here because the password never follows a redirect.
+ * @param {URL} target @param {string} method @param {Record<string, string>} headers
+ * @param {string | undefined} text @param {number} timeoutMs
+ * @returns {Promise<{status: number, headers: {get: (name: string) => string | null}, body: ReadableStream<Uint8Array>}>}
+ */
+function send(target, method, headers, text, timeoutMs) {
+  return new Promise((resolve, reject) => {
+    const mod = target.protocol === 'https:' ? https : http;
+    /** @type {NodeJS.Timeout | undefined} */
+    let timer;
+    // agent: false gives a one-off, non-keep-alive agent, so the socket cannot hold the CLI process open.
+    const req = mod.request(target, { method, headers, agent: false }, (res) => {
+      clearTimeout(timer); // the request phase is done; the body gets its own deadline
+      const status = res.statusCode ?? 0;
+      const bodyTimer = setTimeout(() => {
+        const err = new Error('the response timed out');
+        err.name = 'TimeoutError';
+        res.destroy(err);
+        req.destroy(err);
+      }, timeoutMs);
+      res.once('close', () => clearTimeout(bodyTimer));
+      res.once('end', () => clearTimeout(bodyTimer));
+      if (status >= 300 && status < 400) {
+        res.destroy();
+        const err = new TypeError('redirect');
+        err.cause = { message: `redirect to ${String(res.headers.location ?? '')}` };
+        reject(err);
+        return;
+      }
+      resolve({ status, headers: headerBag(res.headers), body: /** @type {ReadableStream<Uint8Array>} */ (Readable.toWeb(res)) });
+    });
+    timer = setTimeout(() => {
+      const err = new Error('the request timed out');
+      err.name = 'TimeoutError';
+      req.destroy(err);
+    }, timeoutMs);
+    req.once('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    if (text !== undefined) req.write(text);
+    req.end();
+  });
+}
+
+/**
  * @param {{url: string, password: string, timeoutMs: number}} options
  */
 export function createClient({ url, password, timeoutMs }) {
@@ -154,24 +215,22 @@ export function createClient({ url, password, timeoutMs }) {
    * @param {string} method @param {string} path @param {unknown} [body]
    */
   async function open(method, path, body) {
-    const signal = AbortSignal.timeout(timeoutMs);
     /** @type {Record<string, string>} */
     const headers = { authorization: `Bearer ${password}`, accept: 'application/json', 'user-agent': USER_AGENT };
-    if (body !== undefined) headers['content-type'] = 'application/json';
+    const text = body === undefined ? undefined : JSON.stringify(body);
+    if (text !== undefined) {
+      headers['content-type'] = 'application/json';
+      headers['content-length'] = String(Buffer.byteLength(text));
+    }
+    const target = new URL(url + path);
     const t0 = performance.now();
     let res;
     try {
-      res = await fetch(url + path, {
-        method,
-        headers,
-        body: body === undefined ? undefined : JSON.stringify(body),
-        redirect: 'error', // the password never follows a redirect
-        signal,
-      });
+      res = await send(target, method, headers, text, timeoutMs);
     } catch (err) {
       throw networkError(err, origin, timeoutMs);
     }
-    if (!res.ok) {
+    if (res.status < 200 || res.status >= 300) {
       let text = '';
       try {
         text = (await readTimed(res, t0)).text;

@@ -11,6 +11,7 @@ const SALT_BYTES = 16;
 const HASH_BYTES = 32;
 const B64URL = /^[A-Za-z0-9_-]+$/;
 const CACHE_SIZE = 4;
+const INFLIGHT_LIMIT = 16;
 
 /**
  * @typedef {{logN: number, r: number, p: number, salt: Buffer, hash: Buffer}} PasswordHash
@@ -98,19 +99,35 @@ export function createAuthenticator({ passwordHash = null, password = null, veri
   const configured = password ? digest(password) : null;
   /** @type {Buffer[]} */
   const verified = [];
+  /** @type {Map<string, Promise<boolean>>} one scrypt per distinct credential at a time */
+  const inflight = new Map();
   return {
     /** @param {string} presented */
     async check(presented) {
       const presentedDigest = digest(presented);
       if (verified.some((entry) => timingSafeEqual(entry, presentedDigest))) return true;
-      const ok = configured
-        ? timingSafeEqual(presentedDigest, configured)
-        : await verify(/** @type {PasswordHash} */ (passwordHash), presented);
-      if (ok) {
-        verified.push(presentedDigest);
-        if (verified.length > CACHE_SIZE) verified.shift();
+      const key = presentedDigest.toString('hex');
+      const shared = inflight.get(key);
+      if (shared) return shared;
+      const attempt = (async () => {
+        const ok = configured
+          ? timingSafeEqual(presentedDigest, configured)
+          : await verify(/** @type {PasswordHash} */ (passwordHash), presented);
+        if (ok) {
+          verified.push(presentedDigest);
+          if (verified.length > CACHE_SIZE) verified.shift();
+        }
+        return ok;
+      })();
+      // Concurrent requests with the same credential share one scrypt (a cold start otherwise runs
+      // one per request). The cap bounds memory under a burst of distinct guesses; those still
+      // verify individually, as before.
+      if (inflight.size < INFLIGHT_LIMIT) inflight.set(key, attempt);
+      try {
+        return await attempt;
+      } finally {
+        inflight.delete(key);
       }
-      return ok;
     },
   };
 }

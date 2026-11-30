@@ -11,7 +11,7 @@ import { GatewayError, errorEnvelope, jsonResponse, readBody } from './http.js';
 import { modelList } from './pricing.js';
 import * as claude from './providers/claude.js';
 import { bodyError, createRelay, gemini, openrouter, openai, morph } from './providers/passthrough.js';
-import { scrubJson } from './redact.js';
+import { scrubJson, scrubParsed, scrubResponse } from './redact.js';
 import { AUTOMATIC_CHAIN, classifyFallback, cooldownEnd, retryableBilling, routeImageModel, routeModel } from './routing.js';
 import { DONE, createSSEParser, serializeJson } from './sse.js';
 import { normalizeImageUsage, recordUsage } from './usage.js';
@@ -224,6 +224,7 @@ async function chatAttempt(ctx, json, bytes, target) {
   const started = performance.now();
   let res;
   let raw;
+  let text = '';
   let body;
   for (let attempt = 0; attempt < 2; attempt++) {
     ctx.keySlot = attempt + 1;
@@ -263,7 +264,8 @@ async function chatAttempt(ctx, json, bytes, target) {
     } catch (err) {
       return broken(err);
     }
-    body = parseJson(new TextDecoder().decode(raw));
+    text = new TextDecoder().decode(raw);
+    body = parseJson(text);
     const err = bodyError(body);
     if (err && !(isObject(body) && (Array.isArray(body.choices) || body.type === 'message'))) {
       // A 2xx carrying only an error (OpenRouter does this) is an error, mapped by its code.
@@ -284,12 +286,16 @@ async function chatAttempt(ctx, json, bytes, target) {
     }
     const out = claude.translateResponse(body, { model, created: Math.floor(ctx.now() / 1000) });
     recordUsage(ctx, { provider, model, error: false, billable: true, usage: out.usage, usageFinal: out.usage !== null });
-    return new Response(scrubJson(JSON.stringify(out.body), ctx.redact), { status: res.status, headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers } });
+    const translated = JSON.stringify(out.body);
+    return new Response(scrubResponse(translated, out.body, ctx.redact, ctx.redactor.values), { status: res.status, headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers } });
   }
-  if ((target.automatic || provider === 'morph') && isObject(body)) raw = new TextEncoder().encode(JSON.stringify({ ...body, model }));
+  if ((target.automatic || provider === 'morph') && isObject(body)) {
+    body = { ...body, model };
+    text = JSON.stringify(body);
+  }
   const usage = PASSTHROUGH[provider].usage(isObject(body) ? body.usage : null);
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
-  return new Response(scrubJson(new TextDecoder().decode(raw), ctx.redact), { status: res.status, headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers } });
+  return new Response(scrubResponse(text, body, ctx.redact, ctx.redactor.values), { status: res.status, headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers } });
 }
 
 /**
@@ -300,7 +306,7 @@ async function chatAttempt(ctx, json, bytes, target) {
 function scrubImages(body, redact) {
   const images = body.data.map((/** @type {any} */ d) => (isObject(d) && typeof d.b64_json === 'string' && BASE64.test(d.b64_json) ? d.b64_json : null));
   const rest = { ...body, data: body.data.map((/** @type {any} */ d, /** @type {number} */ i) => (images[i] === null ? d : { ...d, b64_json: '' })) };
-  const safe = JSON.parse(scrubJson(JSON.stringify(rest), redact));
+  const safe = /** @type {any} */ (scrubParsed(rest, redact).safe);
   images.forEach((b64, i) => {
     if (b64 !== null) safe.data[i].b64_json = b64;
   });
@@ -570,7 +576,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
             for (const item of done ? parser.end() : parser.push(value)) {
               const embeddedError = target.automatic && 'data' in item ? bodyError(parseJson(item.data)) : null;
               const step = embeddedError ? { error: embeddedError } : tap.onItem(item);
-              if (step.out) out += step.out.split('\n').map((line) => line.startsWith('data: ') ? `data: ${scrubJson(line.slice(6), ctx.redact)}` : ctx.redact(line)).join('\n');
+              if (step.out) out += step.out.split('\n').map((line) => line.startsWith('data: ') ? `data: ${scrubJson(line.slice(6), ctx.redact, ctx.redactor.values)}` : ctx.redact(line)).join('\n');
               if (step.error) {
                 // Normalized and scrubbed; anything after it (including a [DONE]) is dropped.
                 const info = errorInfo(step.error);

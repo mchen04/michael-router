@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EXCEPTION_FIELDS, LOG_FIELDS, createLogger } from '../../src/log.js';
-import { REDACTED, createRedactor, scrub } from '../../src/redact.js';
+import { REDACTED, createRedactor, scrub, scrubJson, scrubParsed, scrubResponse } from '../../src/redact.js';
 import { ENV_KEYS, PASSWORD, ROUTER_SECRET, DATABASE_PASSWORD } from '../helpers/fixtures.js';
 
 test('redaction patterns: sk-ant, sk-or, AIza, Bearer, long hex and base64 tokens', () => {
@@ -28,6 +28,73 @@ test('redaction leaves ordinary text, model ids and short tokens alone', () => {
   ]) {
     assert.equal(scrub(text), text);
   }
+});
+
+test('scrubbing an already-parsed response matches scrubbing its serialized text', () => {
+  const r = createRedactor(['literal-secret-value']);
+  const cases = [
+    { a: 'plain', b: ['x', { c: 'Bearer abc' }] },
+    { a: 'sk-ant-abcdefgh', nested: { 'sk-live-key': 'v' } },
+    { arr: [{ b64_json: 'AAAA' }], note: 'line\nbreak' },
+    { ['k'.repeat(64)]: 1 },
+    null,
+    [1, true, 'x'],
+    'literal-secret-value',
+  ];
+  for (const value of cases) {
+    const text = JSON.stringify(value);
+    const expected = scrubJson(text, r.scrub, r.values);
+    assert.equal(scrubResponse(text, value, r.scrub, r.values), expected, text.slice(0, 40));
+    const parsed = scrubParsed(value, r.scrub);
+    assert.equal(parsed.changed ? JSON.stringify(parsed.safe) : text, expected, text.slice(0, 40));
+  }
+});
+
+test('long strings use the byte scan without changing what is redacted', () => {
+  const clean = 'ordinary words and code(); '.repeat(400);
+  assert.equal(scrub(clean), clean);
+  const filler = 'word '.repeat(1000);
+  const hex = `${filler} 0123456789abcdef0123456789abcdef end`;
+  assert.equal(scrub(hex), `${filler} [redacted] end`);
+  const token = `${filler} ${'Ab3_-'.repeat(12)}`;
+  assert.equal(scrub(token), `${filler} [redacted]`);
+});
+
+test('JSON scrubbing skips parsing when no secret can be present, and still decodes escapes', () => {
+  const r = createRedactor([PASSWORD]);
+  assert.equal(scrubJson('{"a":"hello","n":1}', r.scrub, r.values), '{"a":"hello","n":1}');
+  assert.equal(scrubJson('{"a":"line\\nbreak"}', r.scrub, r.values), '{"a":"line\\nbreak"}');
+  assert.equal(scrubJson('{"a":"\\u0073k-ant-api03-zzzzzzzzzzzz"}', r.scrub, r.values), '{"a":"[redacted]"}');
+  assert.equal(scrubJson(`{"a":"${PASSWORD}"}`, r.scrub, r.values), '{"a":"[redacted]"}');
+});
+
+test('the byte scan never misses a delimited secret in long mixed text', () => {
+  let seed = 123456789;
+  const next = () => (seed = (seed * 1103515245 + 12345) & 0x7fffffff);
+  const secrets = ['sk-ant-api03-' + 'z'.repeat(12), `AIza${'A'.repeat(30)}`, '0123456789abcdef0123456789abcdef', 'Ab3_-'.repeat(10)];
+  const chars = 'abcXYZ09._- éü漢';
+  for (let n = 0; n < 60; n++) {
+    let text = '';
+    while (text.length < 5000) {
+      const len = 1 + (next() % 12);
+      for (let i = 0; i < len; i++) text += chars[next() % chars.length];
+      text += ' ';
+    }
+    const secret = secrets[n % secrets.length];
+    const at = next() % (text.length - 1);
+    const mixed = `${text.slice(0, at)} ${secret} ${text.slice(at)}`;
+    assert.ok(!scrub(mixed).includes(secret), `case ${n} kept the secret`);
+    assert.ok(scrub(mixed).includes('[redacted]'), `case ${n} did not redact`);
+  }
+});
+
+test('the long-string byte scan treats non-ASCII as a delimiter', () => {
+  const wide = '\u00e9'.repeat(5000);
+  assert.equal(scrub(`${wide} sk-ant-api03-${'z'.repeat(20)}`), `${wide} [redacted]`);
+  const split = `${'b'.repeat(20)}\u00e9${'b'.repeat(20)}`;
+  assert.equal(scrub(split), split, 'a non-ASCII character breaks the run');
+  const embedded = `${'x'.repeat(39)}\u00e9${'x'.repeat(39)}`;
+  assert.equal(scrub(embedded), embedded);
 });
 
 test('configured values and the presented bearer are replaced, longest first', () => {

@@ -13,7 +13,7 @@
 //   fail(status, code, message, headers?) -> gateway_error Response (recorded as a gateway event),
 //   deferLog / finishLog(status) (streaming routes log at stream end), verifyProviderKey,
 //   upstreamTimeoutMs.
-import { randomUUID } from 'node:crypto';
+import { createHmac, randomBytes, randomUUID } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
 import { bearerCredential, createAuthenticator } from './auth.js';
 import { loadConfig } from './config.js';
@@ -144,6 +144,10 @@ export function createHandler(options = {}) {
   const adminAuthenticator = config.adminPasswordHash || config.adminPassword
     ? createAuthenticator({ passwordHash: config.adminPasswordHash, password: config.adminPassword, verifyPassword: options.verifyPassword })
     : null;
+  const roleKey = randomBytes(32);
+  /** @type {Map<string, 'user' | 'admin'>} */
+  const roles = new Map();
+  const ROLE_CACHE_SIZE = 16;
   const keyResolver = createKeyResolver(config);
   const verifyProviderKey = options.verifyProviderKey ?? defaultVerifyProviderKey;
   const upstreamTimeoutMs = options.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
@@ -265,8 +269,20 @@ export function createHandler(options = {}) {
     let ok;
     let isAdmin = false;
     try {
-      const isUser = authenticator ? await authenticator.check(presented) : false;
-      isAdmin = !isUser && adminAuthenticator ? await adminAuthenticator.check(presented) : false;
+      let isUser = false;
+      let roleId;
+      if (authenticator && adminAuthenticator) roleId = createHmac('sha256', roleKey).update(presented).digest('base64');
+      const role = roleId === undefined ? undefined : roles.get(roleId);
+      if (role === 'user') isUser = true;
+      else if (role === 'admin') isAdmin = true;
+      else {
+        isUser = authenticator ? await authenticator.check(presented) : false;
+        isAdmin = !isUser && adminAuthenticator ? await adminAuthenticator.check(presented) : false;
+        if (roleId !== undefined && (isUser || isAdmin)) {
+          roles.set(roleId, isUser ? 'user' : 'admin');
+          if (roles.size > ROLE_CACHE_SIZE) roles.delete(/** @type {string} */ (roles.keys().next().value));
+        }
+      }
       ok = isUser || isAdmin;
     } catch (err) {
       ctx.waitUntil(limiter.release(ctx.source.id));

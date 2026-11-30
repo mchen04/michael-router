@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { verifyPassword } from '../../src/auth.js';
 import { ROUTES } from '../../src/handler.js';
 import { baseEnv, bearer, passwordHash, PASSWORD, WRONG_PASSWORD } from '../helpers/fixtures.js';
 import { makeHarness } from '../helpers/harness.js';
@@ -55,6 +56,35 @@ test('plaintext admin password accepts one trailing newline and never appears in
   assert.equal((await h.call('/control/health', { headers: bearer(ADMIN) })).status, 200);
   await h.settle();
   for (const text of [...h.logs, JSON.stringify(h.store.dump())]) assert.ok(!text.includes(ADMIN));
+});
+
+test('the verified-credential role cache is per handler instance', async () => {
+  const a = await makeHarness({ env: await adminEnv() });
+  assert.equal((await a.call('/control/health', { headers: bearer(ADMIN) })).status, 200);
+  const b = await makeHarness({
+    env: await adminEnv({
+      ROUTER_ADMIN_PASSWORD_HASH: await passwordHash('second-admin-password'),
+      ROUTER_PASSWORD_HASH: await passwordHash('second-user-password'),
+    }),
+  });
+  assert.equal((await b.call('/control/health', { headers: bearer(ADMIN) })).status, 401);
+  assert.equal((await b.call('/control/health', { headers: bearer('second-admin-password') })).status, 200);
+  assert.equal((await b.call('/control/health', { headers: bearer('second-user-password') })).status, 403);
+});
+
+test('a verified admin credential is classified once, not re-scrypted on every control request', async () => {
+  let verifications = 0;
+  const h = await makeHarness({
+    env: await adminEnv(),
+    verifyPassword: async (parsed, presented) => {
+      verifications++;
+      return verifyPassword(parsed, presented);
+    },
+  });
+  assert.equal((await h.call('/control/health', { headers: bearer(ADMIN) })).status, 200);
+  const afterFirst = verifications;
+  assert.equal((await h.call('/control/health', { headers: bearer(ADMIN) })).status, 200);
+  assert.equal(verifications, afterFirst, 'the second request must not run scrypt again');
 });
 
 test('reusing the shared user password as admin never grants control access', async () => {
