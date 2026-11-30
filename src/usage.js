@@ -96,7 +96,6 @@ function finish(row) {
  *   store rows (any days); malformed ones are skipped
  */
 export function aggregateUsage(counters) {
-  // provider -> model -> row: no serialised keys, so a 12k-counter window costs no string building.
   /** @type {Map<string, Map<string, Record<string, any>>>} */
   const rows = new Map();
   for (const c of counters) {
