@@ -31,8 +31,57 @@ function normalize(values) {
 export function scrub(text, values = []) {
   let out = typeof text === 'string' ? text : String(text ?? '');
   for (const v of values) if (out.includes(v)) out = out.split(v).join(REDACTED);
+  if (!mayMatch(out)) return out;
   for (const [re, replacement] of PATTERNS) out = out.replace(re, /** @type {any} */ (replacement));
   return out;
+}
+
+const CLASS = (() => {
+  const table = new Uint8Array(256);
+  for (let c = 0; c < 256; c++) {
+    const hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70);
+    const token = (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 43 || c === 47 || c === 95 || c === 45;
+    table[c] = (hex ? 1 : 0) | (token ? 2 : 0);
+  }
+  return table;
+})();
+const BYTE_SCAN_MIN = 4096;
+
+/** @param {string} text */
+function mayMatch(text) {
+  if (text.includes('sk-') || text.includes('AIza') || /bearer/i.test(text)) return true;
+  if (text.length < 32) return false;
+  if (text.length >= BYTE_SCAN_MIN) {
+    const bytes = Buffer.from(text, 'utf8');
+    let hex = 0;
+    let token = 0;
+    for (let i = 0; i < bytes.length; i++) {
+      const f = CLASS[bytes[i]];
+      hex = (f & 1) === 0 ? 0 : hex + 1;
+      token = (f & 2) === 0 ? 0 : token + 1;
+      if (hex >= 32 || token >= 40) return true;
+    }
+    return false;
+  }
+  let hex = 0;
+  let token = 0;
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    hex = (c >= 48 && c <= 57) || (c >= 97 && c <= 102) || (c >= 65 && c <= 70) ? hex + 1 : 0;
+    token = (c >= 48 && c <= 57) || (c >= 97 && c <= 122) || (c >= 65 && c <= 90) || c === 43 || c === 47 || c === 95 || c === 45 ? token + 1 : 0;
+    if (hex >= 32 || token >= 40) return true;
+  }
+  return false;
+}
+
+/**
+ * @param {string} text
+ * @param {string[]} values
+ */
+function mayChangeJson(text, values) {
+  if (text.includes('\\')) return true;
+  for (const v of values) if (text.includes(v)) return true;
+  return mayMatch(text);
 }
 
 /**
@@ -53,20 +102,45 @@ export function createRedactor(values = []) {
   };
 }
 
-export function scrubJson(text, redact) {
+export function scrubJson(text, redact, values = []) {
+  if (!mayChangeJson(text, values)) return text;
   let parsed;
   try { parsed = JSON.parse(text); } catch { return redact(text); }
+  const { safe, changed } = scrubParsed(parsed, redact);
+  return changed ? JSON.stringify(safe) : text;
+}
+
+/**
+ * @param {string} text
+ * @param {unknown} body
+ * @param {(text: unknown) => string} redact
+ * @param {string[]} [values]
+ */
+export function scrubResponse(text, body, redact, values = []) {
+  if (!mayChangeJson(text, values)) return text;
+  if (body === null || body === undefined) return scrubJson(text, redact, values);
+  const { safe, changed } = scrubParsed(body, redact);
+  return changed ? JSON.stringify(safe) : text;
+}
+
+/**
+ * @param {unknown} value
+ * @param {(text: unknown) => string} redact
+ * @returns {{safe: unknown, changed: boolean}}
+ */
+export function scrubParsed(value, redact) {
   let changed = false;
-  const scrubValue = (value) => {
-    if (typeof value === 'string') {
-      const safe = redact(value);
-      changed ||= safe !== value;
+  /** @param {unknown} v @returns {unknown} */
+  const scrubValue = (v) => {
+    if (typeof v === 'string') {
+      const safe = redact(v);
+      changed ||= safe !== v;
       return safe;
     }
-    if (Array.isArray(value)) return value.map(scrubValue);
-    if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, child]) => [scrubValue(key), scrubValue(child)]));
-    return value;
+    if (Array.isArray(v)) return v.map(scrubValue);
+    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([key, child]) => [scrubValue(key), scrubValue(child)]));
+    return v;
   };
-  const safe = scrubValue(parsed);
-  return changed ? JSON.stringify(safe) : text;
+  const safe = scrubValue(value);
+  return { safe, changed };
 }

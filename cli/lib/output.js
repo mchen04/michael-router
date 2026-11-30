@@ -70,7 +70,18 @@ export function renderPairs(pairs, c) {
 export const terminalSafe = (s) => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
 /** @param {unknown} n */
-export const fmtInt = (n) => (typeof n === 'number' && Number.isFinite(n) ? Math.round(n).toLocaleString('en-US') : '-');
+export const fmtInt = (n) => {
+  if (typeof n !== 'number' || !Number.isFinite(n)) return '-';
+  const v = Math.round(n);
+  if (Math.abs(v) >= 1e21) return v.toLocaleString('en-US');
+  const digits = String(Math.abs(v));
+  let out = '';
+  for (let i = 0; i < digits.length; i++) {
+    if (i > 0 && (digits.length - i) % 3 === 0) out += ',';
+    out += digits[i];
+  }
+  return v < 0 ? `-${out}` : Object.is(v, -0) ? '-0' : out;
+};
 
 /** @param {number | undefined} ms */
 export function fmtMs(ms) {

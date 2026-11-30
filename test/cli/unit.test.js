@@ -2,6 +2,7 @@
 // piped secrets, and atomic 0600 writes.
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { createServer } from 'node:http';
 import { lstat, mkdir, mkdtemp, readFile, readdir, rm, symlink, writeFile } from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,8 +12,9 @@ import { parseArgv } from '../../cli/lib/args.js';
 import { COMMANDS } from '../../cli/lib/commands.js';
 import { configPaths, readCredentials, writeConfig, writeCredentials } from '../../cli/lib/config.js';
 import { EXIT } from '../../cli/lib/errors.js';
-import { normalizeUrl } from '../../cli/lib/http.js';
+import { createClient, normalizeUrl } from '../../cli/lib/http.js';
 import { promptHidden, readSecret } from '../../cli/lib/prompt.js';
+import { PASSWORD } from '../helpers/fixtures.js';
 
 /** @type {string[]} */
 const dirs = [];
@@ -200,4 +202,24 @@ test('atomic 0600 writes: dir tightened to 0700, files replaced by rename (never
   await rm(paths.credentials);
   await symlink(outside, paths.credentials);
   await assert.rejects(readCredentials(paths, () => {}), /symbolic link/);
+});
+
+test('the --timeout budget covers headers and body together, not each one separately', async () => {
+  const server = createServer((req, res) => {
+    req.resume();
+    setTimeout(() => {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.flushHeaders();
+      setTimeout(() => res.end('{"status":"ok"}'), 450);
+    }, 450);
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  try {
+    const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+    const client = createClient({ url: `http://127.0.0.1:${address.port}`, password: PASSWORD, timeoutMs: 700 });
+    await assert.rejects(client.get('/control/health'), (/** @type {any} */ err) => err.exitCode === EXIT.NETWORK && /within 0\.7 s/.test(err.message));
+  } finally {
+    server.closeAllConnections();
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
+  }
 });

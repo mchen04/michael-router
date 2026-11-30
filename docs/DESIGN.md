@@ -211,7 +211,13 @@ route table is not enumerable). Wrong method → 405.
 - Verification: scrypt with the parameters in the hash, `timingSafeEqual` (or, with
   `ROUTER_PASSWORD`, HMAC digests of both values compared with `timingSafeEqual`). A per-instance cache
   holds HMAC(instance-random-key, presented) for credentials that verified correctly (max 4
-  entries); wrong credentials are never cached.
+  entries); wrong credentials are never cached. Concurrent checks of the same presented credential
+  share one in-flight verification, so a cold instance runs one scrypt instead of one per request;
+  the in-flight map is capped at 16 and an entry is removed when its attempt settles. A second
+  per-instance cache (max 16 entries) remembers whether a verified credential is the user or the
+  admin password, so an admin request is not re-verified against the user hash on every call; a
+  credential that verifies as neither is never cached and is checked against both hashes on every
+  attempt.
 
 ### 5.2 Wrong-password slowdown and blocking (`src/limiter.js`)
 
@@ -419,7 +425,9 @@ metrics `requests`,
 `reasoning_tokens`, `images`, `cost_nusd` (integer nano-USD), `cost_exact` (provider-reported count),
 `cost_estimated`, `cost_unknown`, and `usage_missing` (a billable request that reported no
 usage); only non-zero metrics are written. The same statement deletes days older than 400 days
-(UTC). Concurrent writers never lose an update (`ON CONFLICT DO UPDATE SET value = value + n`)
+(UTC) through the primary key in a bounded batch of up to 1000 rows per write, so a large
+backlog drains over later writes. `/control/usage` sums the range in the store
+(`readUsageSummary`), one row per provider, model and metric. Concurrent writers never lose an update (`ON CONFLICT DO UPDATE SET value = value + n`)
 and never deadlock (§2); totals beyond 2^53 − 1 are skipped as malformed when read.
 
 Cost per request, in priority order:

@@ -259,8 +259,12 @@ the fake providers and real dev-server processes:
   router were deployed behind another proxy with `TRUST_PROXY_HEADERS=1`, a client could choose
   its own source id. Requests without either header share the `unknown` bucket.
 - **Per-instance verified-credential cache**: a warm instance skips scrypt for a password it
-  already verified. Changing `ROUTER_PASSWORD_HASH` or `ROUTER_PASSWORD` requires a redeploy,
-  which starts new instances with empty caches, so this does not extend an old password's life.
+  already verified, and remembers whether it verified as the user or the admin password (so an
+  admin request is not re-verified against the user hash every time). A credential that verifies
+  as neither is never cached and is checked against both hashes on every attempt. Changing
+  `ROUTER_PASSWORD_HASH`, `ROUTER_PASSWORD`, `ROUTER_ADMIN_PASSWORD_HASH` or
+  `ROUTER_ADMIN_PASSWORD` requires a redeploy, which starts new instances with empty caches, so
+  this does not extend an old password's life.
 - **Strikes count blocks, not failures**: a concurrent burst (for example the owner's own
   misconfigured client) is one strike and one `AUTH_BLOCK_SECONDS` block, not an escalation to
   24 h. If the one request that reaches `f = AUTH_MAX_FAILURES` dies between its failure statement

@@ -181,6 +181,30 @@ export function createMemoryStore() {
       return [...usage.values()].filter((r) => r.day >= fromDay && r.day <= toDay).map((r) => ({ ...r }));
     },
 
+    /** @param {string} fromDay @param {string} toDay */
+    async readUsageSummary(fromDay, toDay) {
+      checkDay(fromDay);
+      checkDay(toDay);
+      /** @type {Map<string, Map<string, Map<string, number>>>} */
+      const sums = new Map();
+      for (const r of usage.values()) {
+        if (r.day < fromDay || r.day > toDay) continue;
+        let models = sums.get(r.provider);
+        if (!models) sums.set(r.provider, (models = new Map()));
+        let metrics = models.get(r.model);
+        if (!metrics) models.set(r.model, (metrics = new Map()));
+        metrics.set(r.metric, (metrics.get(r.metric) ?? 0) + r.value);
+      }
+      /** @type {{provider: string, model: string, metric: string, value: number}[]} */
+      const out = [];
+      for (const [provider, models] of sums) {
+        for (const [model, metrics] of models) {
+          for (const [metric, value] of metrics) out.push({ provider, model, metric, value });
+        }
+      }
+      return out;
+    },
+
     /** @param {string} json @param {number} max */
     async appendEvent(json, max) {
       JSON.parse(checkText(json)); // Postgres stores it as json, which must parse

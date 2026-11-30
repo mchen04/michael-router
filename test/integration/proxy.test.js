@@ -573,3 +573,25 @@ test('PUT /control/keys/:p verify:true verifies before storing: a rejected or un
   );
   assert.ok(!JSON.stringify(recorded).includes('SENTINEL'));
 });
+
+test('a 2xx pass-through body that is not JSON is still scrubbed of the provider key', async () => {
+  const { createServer } = await import('node:http');
+  const server = createServer((req, res) => {
+    req.resume();
+    req.on('end', () => {
+      res.writeHead(200, { 'content-type': 'text/plain' });
+      res.end(`upstream glitch for key ${ENV_KEYS.GEMINI_API_KEY} {`);
+    });
+  });
+  await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
+  try {
+    const address = /** @type {import('node:net').AddressInfo} */ (server.address());
+    const h = await harness({ GEMINI_BASE_URL: `http://127.0.0.1:${address.port}/gemini` });
+    const r = await chat(h, { model: 'gemini-3.5-flash-lite' });
+    assert.equal(r.status, 200);
+    assert.ok(!r.text.includes(ENV_KEYS.GEMINI_API_KEY), r.text);
+    assert.match(r.text, /\[redacted\]/);
+  } finally {
+    await new Promise((resolve) => server.close(() => resolve(undefined)));
+  }
+});

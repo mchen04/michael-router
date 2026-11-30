@@ -186,5 +186,9 @@ test('verifyPassword is the real scrypt verifier by default', async () => {
   });
   assert.equal((await h.call('/control/health', { headers: bearer() })).status, 200);
   assert.equal((await h.call('/control/health', { headers: bearer() })).status, 200);
-  assert.equal(calls, 3, 'the admin result is cached; the nonmatching user credential is checked each time');
+  assert.equal(calls, 2, 'the admin credential is classified once, on the first request');
+  const before = calls;
+  assert.equal((await h.call('/control/health', { headers: bearer(WRONG_PASSWORD) })).status, 401);
+  assert.equal((await h.call('/control/health', { headers: bearer(WRONG_PASSWORD) })).status, 401);
+  assert.equal(calls, before + 4, 'a wrong credential is verified against both hashes every time');
 });
