@@ -99,7 +99,7 @@ export function createAuthenticator({ passwordHash = null, password = null, veri
   const configured = password ? digest(password) : null;
   /** @type {Buffer[]} */
   const verified = [];
-  /** @type {Map<string, Promise<boolean>>} one scrypt per distinct credential at a time */
+  /** @type {Map<string, Promise<boolean>>} */
   const inflight = new Map();
   return {
     /** @param {string} presented */
@@ -119,9 +119,6 @@ export function createAuthenticator({ passwordHash = null, password = null, veri
         }
         return ok;
       })();
-      // Concurrent requests with the same credential share one scrypt (a cold start otherwise runs
-      // one per request). The cap bounds memory under a burst of distinct guesses; those still
-      // verify individually, as before.
       if (inflight.size < INFLIGHT_LIMIT) inflight.set(key, attempt);
       try {
         return await attempt;
