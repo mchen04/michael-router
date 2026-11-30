@@ -2,8 +2,6 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { fmtInt } from '../../cli/lib/output.js';
 
-// A large usage table calls fmtInt ~84k times, so it no longer goes through toLocaleString; it
-// must still produce exactly the same text.
 test('fmtInt matches toLocaleString for every supported value', () => {
   const ref = (/** @type {number} */ n) => Math.round(n).toLocaleString('en-US');
   const values = [

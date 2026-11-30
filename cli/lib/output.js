@@ -69,11 +69,7 @@ export function renderPairs(pairs, c) {
  */
 export const terminalSafe = (s) => s.replace(/[\u0000-\u0008\u000b-\u001f\u007f-\u009f]/g, '');
 
-/**
- * Group an integer with commas exactly like `toLocaleString('en-US')`, without the ICU cost that
- * dominates large tables (84k calls for a 10x usage table).
- * @param {unknown} n
- */
+/** @param {unknown} n */
 export const fmtInt = (n) => {
   if (typeof n !== 'number' || !Number.isFinite(n)) return '-';
   const v = Math.round(n);
