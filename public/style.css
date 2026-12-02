@@ -76,14 +76,18 @@ code { font-family: ui-monospace, SFMono-Regular, Consolas, monospace; font-size
 .code figcaption { display: flex; align-items: center; justify-content: space-between; gap: var(--space-sm); padding: var(--space-xs) var(--space-sm); border-bottom: 1px solid var(--code-rule); font-size: .875rem; }
 .code button { font: inherit; font-weight: 600; background: transparent; color: var(--code-ink); border: 1px solid var(--code-rule); border-radius: 4px; min-height: 44px; min-width: 64px; padding-inline: var(--space-sm); cursor: pointer; }
 .code button:hover { background: var(--code-ink); color: var(--code); }
-pre { margin: 0; padding: var(--space-md); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.65; }
+pre { margin: 0; padding: var(--space-md) var(--space-sm); white-space: pre-wrap; overflow-wrap: anywhere; font-size: .875rem; line-height: 1.65; }
 pre code { font-size: inherit; }
 summary { cursor: pointer; min-height: 48px; padding-block: var(--space-sm); font-weight: 600; }
+.provider summary { padding-top: 2px; }
 .request-examples[open] summary { margin-bottom: var(--space-xs); }
 .models { padding: 0 var(--space-md) var(--space-md); }
 .models ul { margin: 0; padding-left: var(--space-md); }
 .models li { padding-block: 4px; }
 .more { padding-block: var(--space-lg) var(--space-xl); }
+.more + .more { padding-top: 0; }
+.more h2 { margin-bottom: var(--space-sm); }
+.more p + h2 { margin-top: var(--space-lg); }
 .more a, .doc-content a, .text-link { display: inline-flex; align-items: center; min-height: 44px; }
 .doc-intro { padding-block: var(--space-xl) var(--space-md); }
 .doc-intro h1 { font-size: clamp(2.5rem, 5vw, 4rem); }
@@ -96,8 +100,10 @@ summary { cursor: pointer; min-height: 48px; padding-block: var(--space-sm); fon
 dt { font-weight: 600; }
 dd { margin: var(--space-xs) 0 0; }
 .reference-list { margin: 0; }
-.reference-list > div { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: var(--space-md); padding: var(--space-md); border-bottom: 1px solid var(--rule); }
+.reference-list > div { display: grid; grid-template-columns: minmax(0, .8fr) minmax(0, 1.2fr); gap: var(--space-md); padding-block: var(--space-md); border-bottom: 1px solid var(--rule); }
 .reference-list dd { margin: 0; }
+.reference-list + p { margin-top: var(--space-sm); }
+footer .site-nav a { justify-content: flex-start; }
 footer { display: flex; flex-wrap: wrap; align-items: center; gap: var(--space-sm) var(--space-lg); border-top: 1px solid var(--rule); padding-top: var(--space-md); padding-bottom: var(--space-lg); }
 footer p { color: var(--secondary); font-size: .875rem; width: 100%; }
 .skip { position: absolute; top: -100px; left: var(--space-sm); z-index: 2; background: var(--paper); padding: 12px; min-height: 44px; }
