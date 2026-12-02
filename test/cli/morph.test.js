@@ -45,12 +45,12 @@ test('included and legacy CLI aliases use only a local fake upstream', async () 
       for (const flags of [[], ['--no-stream']]) {
         const r = await runCli(['ask', '-m', model, '--json', ...flags, 'ping'], { home, env });
         assert.equal(r.code, 0, r.stderr);
-        assert.equal(JSON.parse(r.stdout).model, model === 'automatic' ? 'deepseek-v4.1-flash' : model);
+        assert.equal(JSON.parse(r.stdout).model, model === 'automatic' ? 'kimi-k3.1-pro' : model);
         assert.equal(JSON.parse(r.stdout).choices[0].message.content, 'pong');
         assert.match(r.stderr, /cost \$0/);
         assert.match(r.stderr, /provider included/);
         const request = requests.at(-1);
-        assert.equal(request.body.model, ['kimi-k3.1-pro', 'morph-kimik31'].includes(model) ? 'morph-kimik31' : 'morph-dsv41flash');
+        assert.equal(request.body.model, ['kimi-k3.1-pro', 'morph-kimik31', 'automatic'].includes(model) ? 'morph-kimik31' : 'morph-dsv41flash');
         if (!model.startsWith('morph-')) assert.doesNotMatch(r.stdout + r.stderr, /morph/i);
       }
     }
