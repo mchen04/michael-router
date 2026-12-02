@@ -23,7 +23,7 @@ The password is supplied privately. The public site never accepts or displays a 
 ## Capabilities and Constraints
 
 The model ID selects Claude, OpenAI, Gemini, included models, or free OpenRouter models.
-Automatic selection tries Claude, OpenAI, then the DeepSeek included model for availability, rate or quota failure before the first response byte.
+Automatic selection tries Claude, OpenAI, then the Kimi included model for availability, rate or quota failure before the first response byte.
 The public catalog includes the supplied tested models and both included model IDs.
 Included models: zero marginal cost under a separate subscription plan, unmetered, still subject to the upstream provider's rate and capacity limits.
 Each provider has a recommended default and one copyable request.

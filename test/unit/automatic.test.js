@@ -7,7 +7,7 @@ import { createMemoryStore } from '../../src/store/memory.js';
 const STEPS = [
   ['claude', 'claude-opus-5-5', 'ANTHROPIC_API_KEY'],
   ['openai', 'gpt-6-astra', 'OPENAI_API_KEY'],
-  ['morph', 'deepseek-v4.1-flash', 'MORPH_API_KEY'],
+  ['morph', 'kimi-k3.1-pro', 'MORPH_API_KEY'],
 ];
 const KEYS = Object.fromEntries(STEPS.map(([p, , key]) => [key, `fake-SENTINEL-${p}-key-12345`]));
 const encoder = new TextEncoder();
@@ -113,11 +113,11 @@ for (const [name, status, respond, retryAfter] of [
     const r = await post(h);
     assert.equal(r.status, status);
     assert.equal(r.json.error.code, 'all_providers_unavailable');
-    assert.match(r.json.error.message, /deepseek-v4.1-flash \(included:/);
+    assert.match(r.json.error.message, /kimi-k3.1-pro \(included:/);
     assert.doesNotMatch(r.text, /morph/i);
     assert.equal(r.headers.get('retry-after'), retryAfter);
     for (const [, model] of STEPS) assert.ok(r.json.error.message.includes(model));
-    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra', 'morph-dsv41flash']);
+    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra', 'morph-kimik31']);
     const repeated = await post(h);
     assert.equal(repeated.status, status);
     assert.equal(repeated.headers.get('retry-after'), retryAfter);
@@ -265,7 +265,7 @@ test('models exposes both 1,000,000-token Morph contexts and automatic order', a
     assert.equal(entry.owned_by, 'included');
   }
   assert.doesNotMatch(r.text, /morph/i);
-  assert.match(r.json.data.find((entry) => entry.id === 'automatic').description, /claude-opus-5-5 then gpt-6-astra then deepseek-v4.1-flash/);
+  assert.match(r.json.data.find((entry) => entry.id === 'automatic').description, /claude-opus-5-5 then gpt-6-astra then kimi-k3.1-pro/);
 });
 
 test('a pre-commit stream failure selects the next provider and reports its model in chunks and headers', async (t) => {
@@ -344,11 +344,11 @@ test('a client disconnect before any response never starts another provider', as
 test('automatic reaches Morph in order and streams its concrete model', async (t) => {
   const { h, calls } = await setup(t, (call) => call.provider === 'morph' ? sse([chunk(), '[DONE]']) : error(503));
   const r = await post(h, { stream: true });
-  assert.equal(r.headers.get('x-router-model'), 'deepseek-v4.1-flash');
+  assert.equal(r.headers.get('x-router-model'), 'kimi-k3.1-pro');
   assert.equal(r.headers.get('x-router-provider'), 'morph');
   assert.equal(r.headers.get('x-router-fallback'), 'claude:unavailable,openai:unavailable');
-  assert.ok(r.text.includes('"model":"deepseek-v4.1-flash"'));
-  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra', 'morph-dsv41flash']);
+  assert.ok(r.text.includes('"model":"kimi-k3.1-pro"'));
+  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra', 'morph-kimik31']);
   await h.settle();
 });
 
@@ -414,7 +414,7 @@ test('automatic shares one invocation budget and skips steps with less than one 
     const r = await pending;
     assert.equal(r.status, 503);
     assert.equal(r.json.error.code, 'all_providers_unavailable');
-    assert.match(r.json.error.message, /deepseek-v4.1-flash \(included:/);
+    assert.match(r.json.error.message, /kimi-k3.1-pro \(included:/);
     assert.doesNotMatch(r.text, /morph/i);
     assert.ok(returnedAt <= 285_000);
     assert.deepEqual(calls.map((call) => call.provider), mode === 'remaining' ? ['claude', 'openai'] : ['claude']);
@@ -430,7 +430,7 @@ test('multiline JSON stream events carry the concrete model for explicit Morph a
   for (const model of ['kimi-k3.1-pro', 'deepseek-v4.1-flash', 'morph-kimik31', 'morph-dsv41flash', 'automatic']) {
     const r = await post(h, { model, stream: true });
     const data = r.text.split('\n\n')[0].split('\n').filter((line) => line.startsWith('data:')).map((line) => line.slice(6)).join('\n');
-    const expected = model === 'automatic' ? 'deepseek-v4.1-flash' : model;
+    const expected = model === 'automatic' ? 'kimi-k3.1-pro' : model;
     assert.equal(JSON.parse(data).model, expected);
     assert.equal(r.headers.get('x-router-model'), expected);
     assert.ok(r.text.includes('[DONE]'));
