@@ -103,6 +103,11 @@ export function createAuthenticator({ passwordHash = null, password = null, veri
   const inflight = new Map();
   return {
     /** @param {string} presented */
+    isCached(presented) {
+      const presentedDigest = digest(presented);
+      return verified.some((entry) => timingSafeEqual(entry, presentedDigest));
+    },
+    /** @param {string} presented */
     async check(presented) {
       const presentedDigest = digest(presented);
       if (verified.some((entry) => timingSafeEqual(entry, presentedDigest))) return true;

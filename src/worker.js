@@ -31,7 +31,7 @@ function getHandler(env) {
   const vars = stringEnv(env);
   const key = envKey(vars);
   if (!cachedHandle || key !== cachedKey) {
-    cachedHandle = createHandler({ env: vars, storeDriver: 'neon-http' });
+    cachedHandle = createHandler({ env: vars, storeDriver: 'neon-http', cacheVerifiedPrecheckMs: 15_000 });
     cachedKey = key;
   }
   return cachedHandle;

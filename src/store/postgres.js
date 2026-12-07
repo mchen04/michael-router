@@ -100,6 +100,18 @@ const NEW_STRIKES_UNTIL = `CASE WHEN ${STRIKE} THEN $2 + $5 ELSE a.strikes_until
 const SQL = Object.freeze({
   ping: 'SELECT max(version) AS version FROM michael_router.schema_migrations',
 
+  authPrecheckNoKeys: `INSERT INTO michael_router.auth_sources AS a (source, inflight, inflight_until_ms, expires_ms)
+VALUES ($1, 1, $2::bigint + $3::bigint, $2 + $3)
+ON CONFLICT (source) DO UPDATE SET
+  inflight = CASE WHEN a.inflight_until_ms > $2 THEN a.inflight + 1 ELSE 1 END,
+  inflight_until_ms = $2 + $3,
+  expires_ms = GREATEST(a.expires_ms, $2 + $3)
+RETURNING
+  CASE WHEN a.block_until_ms > $2 THEN a.block_until_ms END AS block_until_ms,
+  CASE WHEN a.wait_until_ms > $2 THEN a.wait_until_ms END AS wait_until_ms,
+  CASE WHEN a.failures_until_ms > $2 THEN a.failures ELSE 0 END AS failures,
+  a.inflight`,
+
   authPrecheck: `WITH s AS (
   INSERT INTO michael_router.auth_sources AS a (source, inflight, inflight_until_ms, expires_ms)
   VALUES ($1, 1, $2::bigint + $3::bigint, $2 + $3)
@@ -294,6 +306,10 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
 
   /** @param {string} sql @param {unknown[]} params */
   const query = (sql, params) => run((client) => client.query(sql, params));
+  const KEYS_CACHE_TTL_MS = 15_000;
+  const COOLDOWN_CACHE_TTL_MS = 10_000;
+  let keysCache = null;
+  const cooldownCache = new Map();
 
   return {
     kind: 'postgres',
@@ -306,9 +322,23 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
     },
 
     async authPrecheck(source, nowMs) {
-      const { rows } = await query(SQL.authPrecheck, [text(source), checkMs(nowMs), INFLIGHT_TTL_MS]);
+      const t = checkMs(nowMs);
+      if (keysCache && t < keysCache.expiresAt) {
+        const { rows } = await query(SQL.authPrecheckNoKeys, [text(source), t, INFLIGHT_TTL_MS]);
+        const r = rows[0];
+        if (!r) throw new StoreError('malformed store row');
+        return {
+          blockUntilMs: intOrNull(r.block_until_ms),
+          waitUntilMs: intOrNull(r.wait_until_ms),
+          failures: int(r.failures),
+          inflight: int(r.inflight),
+          keys: { ...keysCache.keys },
+        };
+      }
+      const { rows } = await query(SQL.authPrecheck, [text(source), t, INFLIGHT_TTL_MS]);
       const r = rows[0];
       if (!r || !r.keys || typeof r.keys !== 'object' || Array.isArray(r.keys)) throw new StoreError('malformed store row');
+      keysCache = { keys: { ...r.keys }, expiresAt: t + KEYS_CACHE_TTL_MS };
       return {
         blockUntilMs: intOrNull(r.block_until_ms),
         waitUntilMs: intOrNull(r.wait_until_ms),
@@ -338,20 +368,39 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
 
     async setProviderKey(provider, record, updatedAtIso) {
       await query(SQL.setProviderKey, [text(provider), text(record), text(updatedAtIso)]);
+      keysCache = null;
     },
 
     async deleteProviderKey(provider) {
       const r = await query(SQL.deleteProviderKey, [text(provider)]);
+      keysCache = null;
       return (r.rowCount ?? 0) > 0;
     },
 
     async getCooldown(provider, nowMs) {
-      const { rows } = await query(SQL.getCooldown, [text(provider), checkMs(nowMs)]);
-      return rows[0] ? { untilMs: int(rows[0].until_ms), reason: text(rows[0].reason) } : null;
+      const p = text(provider);
+      const t = checkMs(nowMs);
+      const cached = cooldownCache.get(p);
+      if (cached && t < cached.expiresAt) {
+        if (cached.value && t >= cached.value.untilMs) {
+          cooldownCache.delete(p);
+        } else {
+          return cached.value;
+        }
+      }
+      const { rows } = await query(SQL.getCooldown, [p, t]);
+      const value = rows[0] ? { untilMs: int(rows[0].until_ms), reason: text(rows[0].reason) } : null;
+      const expiresAt = value ? Math.min(t + COOLDOWN_CACHE_TTL_MS, value.untilMs) : t + COOLDOWN_CACHE_TTL_MS;
+      cooldownCache.set(p, { value, expiresAt });
+      return value;
     },
 
     async setCooldown(provider, untilMs, reason) {
-      await query(SQL.setCooldown, [text(provider), checkMs(untilMs), text(reason)]);
+      const p = text(provider);
+      const until = checkMs(untilMs);
+      const r = text(reason);
+      await query(SQL.setCooldown, [p, until, r]);
+      cooldownCache.delete(p);
     },
 
     async addUsage(day, entries, { retainFromDay }) {

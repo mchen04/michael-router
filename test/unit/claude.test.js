@@ -6,7 +6,7 @@ import { buildRequest, createStreamTranslator, defaultMaxTokens, translateRespon
 import { createSSEParser } from '../../src/sse.js';
 
 const SAMPLING_OFF = 'claude-haiku-5-5'; // sampling: false in pricing.json
-const SAMPLING_ON = 'claude-haiku-4-5'; // sampling: true
+const SAMPLING_ON = 'claude-unlisted-sampling'; // unlisted Claude model allows sampling
 const user = (/** @type {unknown} */ content) => ({ role: 'user', content });
 /** @param {Record<string, unknown>} extra @param {string} [model] @param {boolean} [cache] */
 const build = (extra, model = SAMPLING_OFF, cache = true) => buildRequest({ model, messages: [user('hi')], ...extra }, { model, cache });
@@ -139,7 +139,7 @@ test('consecutive tool messages (+ a following user message) become one user mes
 
 test('max_tokens / max_completion_tokens; default = table max_output capped at 32000, unknown models 8192', () => {
   assert.equal(build({}).body.max_tokens, 32000);
-  assert.equal(defaultMaxTokens(SAMPLING_ON), 32000);
+  assert.equal(defaultMaxTokens('claude-sonnet-5-5'), 32000);
   assert.equal(defaultMaxTokens('claude-not-in-table'), 8192);
   assert.equal(build({ max_tokens: 100 }).body.max_tokens, 100);
   assert.equal(build({ max_tokens: 100, max_completion_tokens: 200 }).body.max_tokens, 200);
@@ -478,8 +478,7 @@ test('stream: a tool call with no input fragments ends with arguments "{}", like
   for (const [index, a] of Object.entries(args)) assert.doesNotThrow(() => JSON.parse(a), `tool call ${index}`);
 });
 
-test('no default effort for a Claude model that does not accept it; an explicit value is still sent', () => {
-  assert.equal(build({}, 'claude-haiku-4-5').body.output_config, undefined);
-  assert.equal(build({ reasoning_effort: 'high' }, 'claude-haiku-4-5').body.output_config.effort, 'high');
+test('default effort for Claude 5.x models; an explicit value overrides it', () => {
   assert.equal(build({}, 'claude-haiku-5-5').body.output_config.effort, 'medium');
+  assert.equal(build({ reasoning_effort: 'high' }, 'claude-haiku-5-5').body.output_config.effort, 'high');
 });

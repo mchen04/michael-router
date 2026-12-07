@@ -249,8 +249,12 @@ async function chatAttempt(ctx, json, bytes, target) {
         headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...auth },
         body: up.payload,
         signal: deadline.signal,
-        redirect: 'error',
+        redirect: 'manual',
       });
+      if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => {});
+        throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+      }
     } catch (err) {
       return broken(err);
     } finally {
@@ -349,8 +353,12 @@ export async function imageGenerations(ctx) {
         headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...openai.authHeaders(key) },
         body: up.payload,
         signal: deadline.signal,
-        redirect: 'error',
+        redirect: 'manual',
       });
+      if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => {});
+        throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+      }
     } catch (err) {
       deadline.clear();
       return failure(ctx, target, err, deadline, timeoutMs);
@@ -664,7 +672,11 @@ export async function verifyProviderKey(provider, key, ctx) {
   const adapter = provider === 'claude' ? claude : PASSTHROUGH[provider];
   const { url, headers } = adapter.verifyRequest(ctx.config.providers[provider].baseUrl, key);
   const signal = AbortSignal.any([AbortSignal.timeout(VERIFY_TIMEOUT_MS), ctx.request.signal]);
-  const res = await fetch(url, { headers: { 'user-agent': USER_AGENT, ...headers }, redirect: 'error', signal });
+  const res = await fetch(url, { headers: { 'user-agent': USER_AGENT, ...headers }, redirect: 'manual', signal });
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {});
+    throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+  }
   await res.body?.cancel().catch(() => {});
   const refused = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
   return { verified: res.ok ? true : refused ? false : null, upstream_status: res.status };

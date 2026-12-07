@@ -52,28 +52,27 @@ test('estimated cost: uncached prompt = prompt - cached - cache writes, each pri
   // claude-haiku-5-5: input 0.10, cache_read 0.01, cache_write 0.125, output 0.50 USD / 1M tokens
   const u = usage({ prompt_tokens: 2500, cached_tokens: 2000, cache_write_tokens: 400, completion_tokens: 50 });
   assert.deepEqual(costOf('claude', 'claude-haiku-5-5', u, NOW), { status: 'estimated', nusd: 100 * 100 + 2000 * 10 + 400 * 125 + 50 * 500 });
-  // gemini-2.5-flash-lite: input 0.10, cache_read 0.01, output 0.40; cache_write null but unused
+  // gemini-3.5-flash-lite: input 0.30, cache_read 0.03, output 2.50; cache_write null but unused
   const g = usage({ prompt_tokens: 1200, cached_tokens: 200, completion_tokens: 300 });
-  assert.deepEqual(costOf('gemini', 'gemini-2.5-flash-lite', g, NOW), { status: 'estimated', nusd: 1000 * 100 + 200 * 10 + 300 * 400 });
-  assert.deepEqual(costOf('gemini', 'gemini-2.5-flash-lite', usage({}), NOW), { status: 'estimated', nusd: 0 });
+  assert.deepEqual(costOf('gemini', 'gemini-3.5-flash-lite', g, NOW), { status: 'estimated', nusd: 1000 * 300 + 200 * 30 + 300 * 2500 });
+  assert.deepEqual(costOf('gemini', 'gemini-3.5-flash-lite', usage({}), NOW), { status: 'estimated', nusd: 0 });
 });
 
-test('Gemini smoke model: gemini-3.5-flash-lite at the official Standard rates; gemini-2.5-flash-lite still priced', () => {
-  // gemini-2.5-flash-lite answers 404 to new accounts. Rates: official Gemini API pricing page,
-  // 2026-10-22, Standard paid tier: input 0.30, output (incl. thinking) 2.50, caching 0.03 USD / 1M.
+test('Gemini smoke model: gemini-3.5-flash-lite at the official Standard rates; gemini-4-hydrogen and gemini-3.8-flash listed', () => {
   assert.equal(SMOKE_MODELS.gemini, 'gemini-3.5-flash-lite');
   const e = PRICING.models[SMOKE_MODELS.gemini];
   assert.deepEqual([e.provider, e.input, e.output, e.cache_read, e.tiers], ['gemini', 0.3, 2.5, 0.03, undefined]);
   const u = usage({ prompt_tokens: 1200, cached_tokens: 200, completion_tokens: 300 });
   assert.deepEqual(costOf('gemini', SMOKE_MODELS.gemini, u, NOW), { status: 'estimated', nusd: 1000 * 300 + 200 * 30 + 300 * 2500 });
-  assert.ok(priceEntry('gemini', 'gemini-2.5-flash-lite', NOW), 'existing accounts and recorded usage still price it');
+  assert.ok(priceEntry('gemini', 'gemini-4-hydrogen', NOW));
+  assert.ok(priceEntry('gemini', 'gemini-3.8-flash', NOW));
 });
 
 test('prompt-size tiers apply strictly above the threshold, to every token of the request', () => {
   const at = usage({ prompt_tokens: 200000, completion_tokens: 1000 });
   const above = usage({ prompt_tokens: 200001, completion_tokens: 1000 });
-  assert.equal(costOf('gemini', 'gemini-2.5-pro', at, NOW).nusd, 200000 * 1250 + 1000 * 10000);
-  assert.equal(costOf('gemini', 'gemini-2.5-pro', above, NOW).nusd, 200001 * 2500 + 1000 * 15000);
+  assert.equal(costOf('gemini', 'gemini-3.1-pro-preview', at, NOW).nusd, 200000 * 2000 + 1000 * 12000);
+  assert.equal(costOf('gemini', 'gemini-3.1-pro-preview', above, NOW).nusd, 200001 * 4000 + 1000 * 18000);
   const haiku = usage({ prompt_tokens: 100001, cached_tokens: 1, completion_tokens: 10 });
   assert.equal(costOf('claude', 'claude-haiku-5-5', haiku, NOW).nusd, 100000 * 500 + 1 * 50 + 10 * 2500);
 });
@@ -88,24 +87,24 @@ test('unknown cost: unknown or unpriced model, wrong provider, past valid_until,
   assert.equal(costOf('gemini', 'gemini-4-argon', u, Date.parse('2026-11-30T23:59:59Z')).status, 'estimated');
   assert.deepEqual(costOf('gemini', 'gemini-4-argon', u, Date.parse('2026-12-01T00:00:00Z')), unknown);
   assert.equal(priceEntry('gemini', 'gemini-4-argon', Date.parse('2026-12-01T00:00:00Z')), null);
-  assert.deepEqual(costOf('gemini', 'gemini-2.5-flash', usage({ prompt_tokens: 10, cache_write_tokens: 5 }), NOW), unknown, 'cache_write is null');
+  assert.deepEqual(costOf('gemini', 'gemini-3.8-flash', usage({ prompt_tokens: 10, cache_write_tokens: 5 }), NOW), unknown, 'cache_write is null');
 });
 
 test('provider-reported OpenRouter usage.cost is exact (credits = USD), even for unlisted models', () => {
   assert.deepEqual(costOf('openrouter', 'vendor/any-model', usage({ prompt_tokens: 1, cost: 0.00123 }), NOW), { status: 'exact', nusd: 1230000 });
   assert.deepEqual(costOf('openrouter', 'vendor/any-model', usage({ cost: 0 }), NOW), { status: 'exact', nusd: 0 });
-  assert.equal(costOf('gemini', 'gemini-2.5-flash', usage({ cost: 1 }), NOW).status, 'estimated', 'only OpenRouter reports cost');
+  assert.equal(costOf('gemini', 'gemini-3.8-flash', usage({ cost: 1 }), NOW).status, 'estimated', 'only OpenRouter reports cost');
 });
 
 test('model list: configured providers only, OpenAI shape, context_length/max_output_tokens when known', () => {
   const claudeOnly = modelList((p) => p === 'claude');
   assert.ok(claudeOnly.length > 0 && claudeOnly.every((m) => m.owned_by === 'claude' && m.object === 'model' && m.created === 0));
   assert.deepEqual(
-    claudeOnly.find((m) => m.id === 'claude-haiku-4-5'),
-    { id: 'claude-haiku-4-5', object: 'model', created: 0, owned_by: 'claude', context_length: 200000, max_output_tokens: 64000 },
+    claudeOnly.find((m) => m.id === 'claude-haiku-5-5'),
+    { id: 'claude-haiku-5-5', object: 'model', created: 0, owned_by: 'claude', context_length: 1000000, max_output_tokens: 128000 },
   );
   const gemini = modelList((p) => p === 'gemini');
-  assert.equal(gemini.find((m) => m.id === 'gemini-2.5-pro')?.context_length, 1048576);
+  assert.ok(gemini.find((m) => m.id === 'gemini-4-hydrogen'));
   assert.ok(!('context_length' in /** @type {object} */ (gemini.find((m) => m.id === 'gemini-4-argon'))), 'unknown context length is omitted');
   assert.deepEqual(modelList(() => false), []);
 });
