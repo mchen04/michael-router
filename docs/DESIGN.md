@@ -685,6 +685,9 @@ The classifier permits rate limits, exhausted billing or quota, availability and
 and a network failure or timeout before commitment. It rejects invalid requests, context
 limits, authentication or permission failures and safety or policy refusals. It preserves all
 upstream error code, type and status signals so a general code cannot hide a terminal refusal.
+Only an Anthropic HTTP 400 `invalid_request_error` whose whole message is the confirmed low-credit
+diagnostic, ignoring surrounding whitespace, is treated as exhausted quota; every other HTTP 400
+stays terminal.
 Successful refusals stop the chain. Native stream error types without numeric status share the
 same classification table as HTTP failures. Only explicit safety and context-length signals
 override availability; token-per-minute wording does not. Exact statuses and precedence are

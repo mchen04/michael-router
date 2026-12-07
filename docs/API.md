@@ -105,10 +105,10 @@ a step before the chain can move on; it never repeats successful work.
 | Outcome before commitment | Automatic behavior |
 | --- | --- |
 | HTTP 429 without an exhaustion signal | Move to the next step with reason `rate_limited` |
-| HTTP 402, `insufficient_quota`, or recognized billing or exhausted-credit error | After any eligible second-key retry, move on with reason `quota_exhausted` |
+| HTTP 402, `insufficient_quota`, an Anthropic HTTP 400 `invalid_request_error` whose whole message is the confirmed low-credit diagnostic (surrounding whitespace ignored), or another recognized billing or exhausted-credit error | After any eligible second-key retry, move on with reason `quota_exhausted` |
 | HTTP 500, 502, 503, 504 or 529; Anthropic `overloaded_error` | Move on with reason `unavailable` |
 | Network failure or timeout | Move on with reason `unavailable`, unless the client disconnected |
-| HTTP 400, 404, 413 or 422, or another request error without an availability signal | Return the existing error; stop |
+| HTTP 400, 404, 413 or 422, or another request error without an availability signal | Return the existing error; stop (the Anthropic low-credit 400 above is the only exception) |
 | HTTP 401 or 403 authentication or permission failure | Return the existing error; stop |
 | Context-length error or content-policy or safety refusal | Return it; stop, even when wrapped in another error |
 | Any successful completion, including Claude `stop_reason: "refusal"` or `finish_reason: "content_filter"` | Return it; stop |
@@ -117,7 +117,9 @@ Only explicit safety or content-policy signals and context-length signals overri
 statuses (429, 402, 500, 502, 503, 504 or 529), quota-exhaustion signals or `overloaded_error`.
 Generic invalid, unsupported, not-found, permission, forbidden, not-allowed, bad-request and
 authentication wording does not override availability. HTTP 400, 404, 413 and 422 stop the
-chain; HTTP 401 and 403 stop it unless the existing billing or quota-exhaustion rule applies.
+chain, except an Anthropic HTTP 400 `invalid_request_error` whose whole message is the confirmed
+low-credit diagnostic;
+HTTP 401 and 403 stop it unless the existing billing or quota-exhaustion rule applies.
 A normal successful refusal never triggers another provider call.
 
 Before commitment, stream errors without numeric status use their provider type.

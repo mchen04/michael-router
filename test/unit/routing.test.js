@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GatewayError } from '../../src/http.js';
-import { routeModel } from '../../src/routing.js';
+import { classifyFallback, routeModel } from '../../src/routing.js';
 
 test('routing table: "/" -> openrouter (first match), claude- -> claude, gemini- -> gemini; names forwarded unchanged', () => {
   const cases = [
@@ -47,3 +47,16 @@ for (const model of ['Morphology-7b', 'morphology-7b', 'MoRpHology-7b']) {
     });
   });
 }
+
+test('only an Anthropic HTTP 400 invalid request reporting a too-low credit balance becomes quota_exhausted', () => {
+  const lowCredit = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  const claude = (message) => ({ provider: 'claude', status: 400, info: { code: 'invalid_request_error', message } });
+  assert.equal(classifyFallback(claude(lowCredit)), 'quota_exhausted');
+  assert.equal(classifyFallback({ provider: 'openai', status: 400, info: { code: 'invalid_request_error', message: lowCredit } }), null);
+  assert.equal(classifyFallback(claude('Your credit card was declined; update billing details.')), null);
+  assert.equal(classifyFallback(claude('Your credit limit is too low for this request.')), null);
+  assert.equal(classifyFallback(claude(`${lowCredit} This request was blocked by our safety policy.`)), null);
+  assert.equal(classifyFallback(claude(`messages.0.content.0.text: unexpected value "${lowCredit}"`)), null);
+  assert.equal(classifyFallback(claude(`  ${lowCredit}\n`)), 'quota_exhausted');
+  assert.equal(classifyFallback(claude('messages: field required')), null);
+});

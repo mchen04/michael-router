@@ -434,7 +434,7 @@ async function readText(res, max) {
  * @param {string | null} retryAfter @param {number} [upstreamStatus]
  */
 function httpError(ctx, target, status, info, retryAfter, upstreamStatus = status) {
-  const reason = classifyFallback({ status, info, aborted: ctx.request.signal.aborted });
+  const reason = classifyFallback({ provider: target.provider, status, info, aborted: ctx.request.signal.aborted });
   if (reason) target.failure = { reason, retryAfter };
   const mapped = mapUpstreamStatus(target.provider, status, info);
   const upstreamMessage = info.message ?? `HTTP ${upstreamStatus}`;
@@ -580,7 +580,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
               if (step.error) {
                 // Normalized and scrubbed; anything after it (including a [DONE]) is dropped.
                 const info = errorInfo(step.error);
-                const reason = classifyFallback({ status: info.httpCode, info });
+                const reason = classifyFallback({ provider, status: info.httpCode, info });
                 if (target.automatic && !emitted && !out && reason) target.failure = { reason, retryAfter: res.headers.get('retry-after') };
                 const special = info.httpCode ? mapUpstreamStatus(provider, info.httpCode, info).code : null;
                 const e = errorChunk(special ?? info.code ?? 'provider_error', info.message ?? 'Upstream stream error.');

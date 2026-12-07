@@ -75,9 +75,11 @@ export function retryableBilling(status, info) {
 }
 
 const SAFETY_OR_CONTEXT_ERROR = /context[_ -]?(?:length|window)|prompt.{0,20}too long|maximum context|content[_ -]?(?:policy|filter)|safety|refusal|(?:prompt|input)[_ -]too[_ -]long/i;
+const ANTHROPIC_LOW_CREDIT = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
 const FALLBACK_RULES = [
   { reason: null, matches: ({ success, committed, aborted }) => success || committed || aborted },
   { reason: null, matches: ({ info }) => SAFETY_OR_CONTEXT_ERROR.test([info.code, info.message, ...(info.reasons ?? [])].join(' ')) },
+  { reason: 'quota_exhausted', matches: ({ provider, status, info }) => provider === 'claude' && status === 400 && info.code === 'invalid_request_error' && typeof info.message === 'string' && info.message.trim() === ANTHROPIC_LOW_CREDIT },
   { reason: null, matches: ({ status, info }) => status == null && ['authentication_error', 'permission_error', 'invalid_request_error', 'not_found_error'].some((code) => [info.code, ...info.reasons].includes(code)) },
   { reason: 'not_configured', matches: ({ configured }) => configured === false },
   { reason: 'unavailable', matches: ({ network }) => network },

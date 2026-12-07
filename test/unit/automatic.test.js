@@ -19,6 +19,8 @@ const error = (status, code = 'provider_error', message = 'temporarily unavailab
 const sse = (events) => new Response(events.map((event) => `data: ${typeof event === 'string' ? event : JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
 const chunk = (delta = { content: 'answer' }, finish = null) => ({ model: 'upstream-alias', choices: [{ index: 0, delta, finish_reason: finish }] });
 const post = (h, extra = {}) => h.call('/v1/chat/completions', { method: 'POST', headers: bearer(), body: JSON.stringify({ model: 'automatic', messages: [{ role: 'user', content: 'hello' }], ...extra }) });
+const LOW_CREDIT_MESSAGE = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+const claudeError = (message) => Response.json({ type: 'error', error: { type: 'invalid_request_error', message } }, { status: 400 });
 
 async function setup(t, respond, options = {}) {
   const calls = [];
@@ -75,6 +77,38 @@ for (const [name, response, status] of STOPS) {
     assert.equal(calls.length, 1);
     assert.equal(r.headers.get('x-router-provider'), 'claude');
     assert.equal(r.headers.get('x-router-fallback'), '');
+    await h.settle();
+  });
+}
+
+test('Anthropic low-credit HTTP 400 advances automatic with quota_exhausted and the backup answers a tool request', async (t) => {
+  const tools = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object', properties: {} } } }];
+  const { h, calls } = await setup(t, (call) => call.provider === 'claude' ? claudeError(LOW_CREDIT_MESSAGE) : ok(call.provider));
+  const r = await post(h, { tools });
+  assert.equal(r.status, 200);
+  assert.equal(r.json.model, 'gpt-6-astra');
+  assert.equal(r.headers.get('x-router-provider'), 'openai');
+  assert.equal(r.headers.get('x-router-model'), 'gpt-6-astra');
+  assert.equal(r.headers.get('x-router-fallback'), 'claude:quota_exhausted');
+  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra']);
+  assert.deepEqual(calls[1].body.tools, tools);
+  await h.settle();
+});
+
+for (const [name, message, extra, fallback] of [
+  ['a plain invalid 400', 'messages: field required', {}, ''],
+  ['a 400 mentioning credit in other wording', 'Your credit card was declined; update billing details.', {}, ''],
+  ['a low-credit-worded safety refusal 400', `${LOW_CREDIT_MESSAGE} This request was blocked by our safety policy.`, {}, ''],
+  ['a validation 400 quoting the low-credit diagnostic', `messages.0.content.0.text: unexpected value "${LOW_CREDIT_MESSAGE}"`, {}, ''],
+  ['a named claude-opus-5-5 request', LOW_CREDIT_MESSAGE, { model: 'claude-opus-5-5' }, null],
+]) {
+  test(`${name} stays terminal at claude with one upstream call`, async (t) => {
+    const { h, calls } = await setup(t, () => claudeError(message));
+    const r = await post(h, extra);
+    assert.equal(r.status, 400);
+    assert.equal(r.headers.get('x-router-provider'), 'claude');
+    assert.equal(r.headers.get('x-router-fallback'), fallback);
+    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5']);
     await h.settle();
   });
 }
