@@ -169,6 +169,18 @@ export function normalizeImageUsage(u, images) {
   };
 }
 
+export function normalizeDecisionUsage(u) {
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
+  const o = /** @type {Record<string, any>} */ (u);
+  return {
+    prompt_tokens: count(o.input_tokens ?? o.prompt_tokens),
+    completion_tokens: 0,
+    cached_tokens: count(o.input_tokens_details?.cached_tokens ?? o.prompt_tokens_details?.cached_tokens),
+    cache_write_tokens: count(o.input_tokens_details?.cache_write_tokens ?? o.prompt_tokens_details?.cache_write_tokens),
+    reasoning_tokens: 0,
+  };
+}
+
 /**
  * The usage counters of one forwarded request (non-zero metrics only).
  *   usage known and final -> tokens + cost (exact | estimated | unknown);

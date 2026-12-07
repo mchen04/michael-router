@@ -12,9 +12,9 @@ import { modelList } from './pricing.js';
 import * as claude from './providers/claude.js';
 import { bodyError, createRelay, gemini, openrouter, openai, morph } from './providers/passthrough.js';
 import { scrubJson, scrubParsed, scrubResponse } from './redact.js';
-import { AUTOMATIC_CHAIN, classifyFallback, cooldownEnd, retryableBilling, routeImageModel, routeModel } from './routing.js';
+import { AUTOMATIC_CHAIN, classifyFallback, cooldownEnd, retryableBilling, routeDecisionModel, routeImageModel, routeModel } from './routing.js';
 import { DONE, createSSEParser, serializeJson } from './sse.js';
-import { normalizeImageUsage, recordUsage } from './usage.js';
+import { normalizeDecisionUsage, normalizeImageUsage, recordUsage } from './usage.js';
 import { VERSION } from './version.js';
 
 export { retryableBilling } from './routing.js';
@@ -398,6 +398,76 @@ export async function imageGenerations(ctx) {
     );
   }
   return new Response(out, { status: res.status, headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers } });
+}
+
+export async function decisions(ctx) {
+  const { bytes, json } = await readBody(ctx.request, MAX_BODY_BYTES);
+  const { provider, model } = routeDecisionModel(json.model);
+  ctx.log.provider = provider;
+  ctx.log.model = model;
+  requireKey(ctx, provider);
+  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': model } };
+
+  const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
+  const started = performance.now();
+  let res;
+  let text = '';
+  let body;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    ctx.keySlot = attempt + 1;
+    const key = attempt === 0 ? ctx.keys[provider].key : ctx.config.providers[provider].fallbackKey;
+    try {
+      res = await fetch(ctx.config.providers[provider].baseUrl + openai.decisionsPath, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...openai.authHeaders(key) },
+        body: bytes,
+        signal: deadline.signal,
+        redirect: 'manual',
+      });
+      if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => {});
+        throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+      }
+    } catch (err) {
+      deadline.clear();
+      return failure(ctx, target, err, deadline, timeoutMs);
+    } finally {
+      ctx.timings.upstream = performance.now() - started;
+      ctx.log.upstream_ms = round1(ctx.timings.upstream);
+    }
+    if (!res.ok) {
+      const errText = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
+      const info = parseUpstreamError(errText);
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info) && !deadline.signal.aborted) continue;
+      deadline.clear();
+      return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
+    }
+    let raw;
+    try {
+      raw = new Uint8Array(await res.arrayBuffer());
+    } catch (err) {
+      deadline.clear();
+      return failure(ctx, target, err, deadline, timeoutMs);
+    }
+    text = DECODER.decode(raw);
+    body = parseJson(text);
+    const err = bodyError(body);
+    if (err && !(isObject(body) && Array.isArray(body.answers))) {
+      const info = errorInfo(err);
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info) && !deadline.signal.aborted) continue;
+      deadline.clear();
+      return httpError(ctx, target, info.httpCode ?? 502, info, null, res.status);
+    }
+    break;
+  }
+  deadline.clear();
+  const usage = normalizeDecisionUsage(isObject(body) ? body.usage : null);
+  recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
+  return new Response(scrubResponse(text, body, ctx.redact, ctx.redactor.values), {
+    status: res.status,
+    headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers },
+  });
 }
 
 /**

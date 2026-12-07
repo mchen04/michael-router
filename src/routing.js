@@ -62,6 +62,14 @@ export function routeImageModel(name) {
   return { provider: 'openai', model };
 }
 
+export function routeDecisionModel(name) {
+  const model = validModel(name);
+  if ((model.startsWith('gpt-') && !model.startsWith('gpt-image-')) || /^o\d/.test(model)) {
+    return { provider: 'openai', model };
+  }
+  throw new GatewayError(400, 'model_not_routable', `Model "${model}" cannot run decisions. Decisions accept only OpenAI models starting with "gpt-" (excluding "gpt-image-") or o followed by a digit.`);
+}
+
 export const AUTOMATIC_CHAIN = Object.freeze([
   Object.freeze({ provider: 'claude', model: 'claude-opus-5-5' }),
   Object.freeze({ provider: 'openai', model: 'gpt-6-astra' }),
