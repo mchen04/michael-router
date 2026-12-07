@@ -17,7 +17,7 @@ test('package.json and vercel.json match DESIGN §2/§11', () => {
   assert.equal(pkg.private, true);
   assert.equal(pkg.type, 'module');
   assert.equal(pkg.engines.node, '24.x');
-  assert.deepEqual(Object.keys(pkg.dependencies), ['@vercel/functions', 'pg']);
+  assert.deepEqual(Object.keys(pkg.dependencies), ['@neondatabase/serverless', '@vercel/functions', 'pg']);
   assert.equal(pkg.devDependencies, undefined);
   assert.equal(vercel.framework, null);
   assert.equal(vercel.outputDirectory, 'public');
@@ -32,5 +32,10 @@ test('package.json and vercel.json match DESIGN §2/§11', () => {
 
 test('api/router.js exports a Web fetch handler', async () => {
   const mod = await import('../../api/router.js');
+  assert.equal(typeof mod.default.fetch, 'function');
+});
+
+test('src/worker.js exports a Cloudflare Workers fetch handler', async () => {
+  const mod = await import('../../src/worker.js');
   assert.equal(typeof mod.default.fetch, 'function');
 });

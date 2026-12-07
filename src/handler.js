@@ -137,7 +137,7 @@ export function createHandler(options = {}) {
   const baseRedactor = createRedactor(config.secrets);
   const problems = config.problems;
   const configured = problems.length === 0;
-  const store = !config.store || !config.sourceKey ? null : options.store ? failClosed(options.store) : createStore(config.store, { onPool: options.attachDatabasePool });
+  const store = !config.store || !config.sourceKey ? null : options.store ? failClosed(options.store) : createStore(config.store, { onPool: options.attachDatabasePool, driver: options.storeDriver });
   const authenticator = (config.passwordHash || config.password) && !config.passwordConflict
     ? createAuthenticator({ passwordHash: config.passwordHash, password: config.password, verifyPassword: options.verifyPassword })
     : null;

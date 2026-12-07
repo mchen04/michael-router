@@ -1,10 +1,8 @@
 // Version (from package.json) and short commit (from VERCEL_GIT_COMMIT_SHA).
-import { createRequire } from 'node:module';
-
-const require = createRequire(import.meta.url);
+import pkg from '../package.json' with { type: 'json' };
 
 /** @type {string} */
-export const VERSION = require('../package.json').version;
+export const VERSION = pkg.version;
 
 /**
  * @param {string | undefined} sha

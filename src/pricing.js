@@ -1,11 +1,9 @@
 // Price lookup and cost estimation (DESIGN §7). Data: src/pricing.json (USD per 1M tokens, dated
 // and sourced). Costs are integer nano-USD. Unknown models, missing prices and entries past their
 // `valid_until` date are never priced (not even as zero).
-import { createRequire } from 'node:module';
+import pricingData from './pricing.json' with { type: 'json' };
 import { PROVIDERS } from './config.js';
 import { INCLUDED_MODELS } from './routing.js';
-
-const require = createRequire(import.meta.url);
 
 /**
  * @typedef {{input: number | null, output: number | null, cache_read: number | null, cache_write: number | null,
@@ -19,7 +17,7 @@ const require = createRequire(import.meta.url);
  */
 
 /** @type {{updated: string, sources: Record<string, string>, smoke_models: Record<string, string>, models: Record<string, PriceEntry>}} */
-export const PRICING = require('./pricing.json');
+export const PRICING = pricingData;
 export const SMOKE_MODELS = Object.freeze({ ...PRICING.smoke_models });
 
 /**

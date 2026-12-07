@@ -89,7 +89,8 @@ export function createSSEParser() {
       if (cr !== -1 && cr < pos) cr = buffer.indexOf('\r', pos);
       if (lf !== -1 && lf < pos) lf = buffer.indexOf('\n', pos);
     }
-    buffer = buffer.slice(pos);
+    if (pos === buffer.length) buffer = '';
+    else if (pos > 0) buffer = buffer.slice(pos);
   }
 
   return {

@@ -32,6 +32,15 @@ const UPSTREAM_CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const RETRY_AFTER = /^(\d{1,9}|[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT)$/;
 const PASSTHROUGH = { gemini, openrouter, openai, morph };
+const ENCODER = new TextEncoder();
+const DECODER = new TextDecoder();
+
+function scrubSseBlock(block, redact, values) {
+  if (block.startsWith('data: ') && block.endsWith('\n\n') && block.indexOf('\n') === block.length - 2) {
+    return `data: ${scrubJson(block.slice(6, -2), redact, values)}\n\n`;
+  }
+  return block.split('\n').map((line) => (line.startsWith('data: ') ? `data: ${scrubJson(line.slice(6), redact, values)}` : redact(line))).join('\n');
+}
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -127,7 +136,7 @@ function prepare(ctx, { provider, model, upstreamModel }, json, bytes) {
   const p = PASSTHROUGH[provider];
   if (upstreamModel && upstreamModel !== json.model) {
     json = { ...json, model: upstreamModel };
-    bytes = new TextEncoder().encode(JSON.stringify(json));
+    bytes = ENCODER.encode(JSON.stringify(json));
   }
   const r = p.prepare(json, bytes);
   return { url: baseUrl + p.chatPath, payload: r.payload, stream: r.stream, dropped: [], includeUsage: false, stripUsageOnly: r.stripUsageOnly };
@@ -185,7 +194,7 @@ async function automaticCompletion(ctx, json) {
     ctx.error = null;
     const target = { ...routeModel(model), automatic: true, deadlineAtMs, failure: null, headers: { 'x-router-provider': provider, 'x-router-model': model } };
     const body = { ...json, model };
-    const response = await chatAttempt(ctx, body, new TextEncoder().encode(JSON.stringify(body)), target);
+    const response = await chatAttempt(ctx, body, ENCODER.encode(JSON.stringify(body)), target);
     if (!target.failure) {
       response.headers.set('x-router-fallback', skipped.map((s) => `${s.provider}:${s.reason}`).join(','));
       return response;
@@ -264,7 +273,7 @@ async function chatAttempt(ctx, json, bytes, target) {
     } catch (err) {
       return broken(err);
     }
-    text = new TextDecoder().decode(raw);
+    text = DECODER.decode(raw);
     body = parseJson(text);
     const err = bodyError(body);
     if (err && !(isObject(body) && (Array.isArray(body.choices) || body.type === 'message'))) {
@@ -425,7 +434,7 @@ async function readText(res, max) {
       break;
     }
   }
-  return new TextDecoder().decode(Buffer.concat(chunks).subarray(0, max));
+  return DECODER.decode(Buffer.concat(chunks).subarray(0, max));
 }
 
 /**
@@ -509,7 +518,6 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
       : createRelay({ stripUsageOnly: up.stripUsageOnly, normalize: PASSTHROUGH[provider].usage, model: target.automatic || provider === 'morph' ? model : undefined });
   const reader = /** @type {ReadableStream<Uint8Array>} */ (res.body).getReader();
   const parser = createSSEParser();
-  const encoder = new TextEncoder();
   let settled = false;
   let emitted = false;
   /** @type {(v?: unknown) => void} */
@@ -555,7 +563,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
   const end = (controller, out, outcome) => {
     try {
       if (out) {
-        controller.enqueue(encoder.encode(out));
+        controller.enqueue(ENCODER.encode(out));
         emitted = true;
       }
       controller.close();
@@ -576,7 +584,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
             for (const item of done ? parser.end() : parser.push(value)) {
               const embeddedError = target.automatic && 'data' in item ? bodyError(parseJson(item.data)) : null;
               const step = embeddedError ? { error: embeddedError } : tap.onItem(item);
-              if (step.out) out += step.out.split('\n').map((line) => line.startsWith('data: ') ? `data: ${scrubJson(line.slice(6), ctx.redact, ctx.redactor.values)}` : ctx.redact(line)).join('\n');
+              if (step.out) out += scrubSseBlock(step.out, ctx.redact, ctx.redactor.values);
               if (step.error) {
                 // Normalized and scrubbed; anything after it (including a [DONE]) is dropped.
                 const info = errorInfo(step.error);
@@ -595,7 +603,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
             }
             if (out) {
               emitted = true;
-              return controller.enqueue(encoder.encode(out));
+              return controller.enqueue(ENCODER.encode(out));
             }
           }
         } catch {

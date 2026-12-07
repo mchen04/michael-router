@@ -55,7 +55,7 @@ export function failClosed(raw, timeoutMs = callBudgetMs(raw.kind)) {
  * @param {{onPool?: (pool: import('pg').Pool) => void}} [options] onPool: Vercel's attachDatabasePool
  * @returns {Store | null}
  */
-export function createStore(storeConfig, { onPool } = {}) {
+export function createStore(storeConfig, { onPool, driver } = {}) {
   if (!storeConfig) return null;
-  return failClosed(storeConfig.kind === 'memory' ? createMemoryStore() : createPostgresStore(storeConfig, { onPool }));
+  return failClosed(storeConfig.kind === 'memory' ? createMemoryStore() : createPostgresStore(storeConfig, { onPool, driver }));
 }

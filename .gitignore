@@ -5,6 +5,7 @@ scripts/key-sources.json
 scripts/database-sources.json
 *.hash
 .vercel/
+.wrangler/
 coverage/
 out/
 tmp/

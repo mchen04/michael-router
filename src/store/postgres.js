@@ -25,6 +25,7 @@
 // finish that statement (for example after a lock it waited for is released); the effect is the
 // same as a request that completed, and a precheck slot whose release never comes expires with
 // its 60 s inflight end time.
+import { neon } from '@neondatabase/serverless';
 import pg from 'pg';
 import {
   CONNECT_TIMEOUT_MS,
@@ -56,9 +57,22 @@ const noop = () => {};
  */
 function storeError(message, err) {
   if (err instanceof StoreError) return err;
-  const sqlstate = err instanceof pg.DatabaseError ? err.code : undefined;
+  const sqlstate = err instanceof pg.DatabaseError
+    ? err.code
+    : typeof /** @type {any} */ (err)?.code === 'string' && /^[0-9A-Z]{5}$/.test(/** @type {any} */ (err).code)
+      ? /** @type {any} */ (err).code
+      : undefined;
   if (sqlstate && MISSING_SCHEMA.has(sqlstate)) return new StoreError('store schema missing (run the migrations)', { sqlstate });
   return new StoreError(message, { sqlstate });
+}
+
+function isNeonHost(connectionString) {
+  try {
+    const host = new URL(connectionString).hostname.toLowerCase();
+    return host === 'neon.tech' || host.endsWith('.neon.tech');
+  } catch {
+    return false;
+  }
 }
 
 /** bigint and int columns: pg returns bigint as text. Unsafe integers are a malformed row. @param {unknown} v */
@@ -207,17 +221,23 @@ WHERE d.id IN (
  *   onPool: called once with the pool (Vercel's attachDatabasePool); max and statementTimeoutMs for tests
  * @returns {import('./contract.js').Store & {close: () => Promise<void>}}
  */
-export function createPostgresStore(config, { onPool, max = POOL_MAX, statementTimeoutMs = STORE_TIMEOUT_MS } = {}) {
-  const pool = new pg.Pool({
-    ...pgConnectionOptions(config),
-    application_name: 'michael-router',
-    max,
-    idleTimeoutMillis: IDLE_TIMEOUT_MS,
-    connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
-    allowExitOnIdle: true,
-  });
-  pool.on('error', noop); // an idle client that fails (server restart, network) is dropped by the pool
-  onPool?.(pool);
+export function createPostgresStore(config, { onPool, max = POOL_MAX, statementTimeoutMs = STORE_TIMEOUT_MS, driver = 'pg' } = {}) {
+  const useNeonHttp = driver === 'neon-http' && isNeonHost(config.connectionString);
+  const neonSql = useNeonHttp ? neon(config.connectionString, { fullResults: true }) : null;
+  const pool = useNeonHttp
+    ? null
+    : new pg.Pool({
+        ...pgConnectionOptions(config),
+        application_name: 'michael-router',
+        max,
+        idleTimeoutMillis: IDLE_TIMEOUT_MS,
+        connectionTimeoutMillis: CONNECT_TIMEOUT_MS,
+        allowExitOnIdle: true,
+      });
+  if (pool) {
+    pool.on('error', noop); // an idle client that fails (server restart, network) is dropped by the pool
+    onPool?.(pool);
+  }
 
   /**
    * Check out a client, run `fn` within the statement budget, release it (destroyed on any error).
@@ -226,10 +246,27 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
    * @returns {Promise<T>}
    */
   async function run(fn) {
+    if (neonSql) {
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(new StoreError('store request timed out')), statementTimeoutMs);
+      const client = /** @type {any} */ ({
+        query(/** @type {string} */ sqlText, /** @type {unknown[]} */ params) {
+          return neonSql.query(sqlText, params, { fullResults: true, fetchOptions: { signal: controller.signal } });
+        },
+      });
+      try {
+        return await fn(client);
+      } catch (err) {
+        if (controller.signal.aborted) throw new StoreError('store request timed out');
+        throw storeError('store query failed', err);
+      } finally {
+        clearTimeout(timer);
+      }
+    }
     /** @type {pg.PoolClient} */
     let client;
     try {
-      client = await pool.connect();
+      client = await /** @type {pg.Pool} */ (pool).connect();
     } catch (err) {
       throw storeError('store connection failed', err);
     }
@@ -359,7 +396,7 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
     },
 
     async close() {
-      await pool.end();
+      if (pool) await pool.end();
     },
   };
 }
