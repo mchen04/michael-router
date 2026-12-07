@@ -43,7 +43,7 @@ import { LATEST_SCHEMA_VERSION } from './migrations.js';
 
 const POOL_MAX = 5;
 const USAGE_PURGE_LIMIT = 1000;
-const IDLE_TIMEOUT_MS = 10_000;
+const IDLE_TIMEOUT_MS = 2_000;
 /** SQLSTATEs meaning the schema (or a table in it) does not exist: the database is not migrated. */
 const MISSING_SCHEMA = new Set(['3F000', '42P01']);
 
