@@ -3,10 +3,18 @@
   "framework": null,
   "buildCommand": "",
   "outputDirectory": "public",
-  "regions": ["cle1"],
+  "regions": [
+    "cle1"
+  ],
   "rewrites": [
-    { "source": "/v1/:path*", "destination": "/api/router?__route=v1/:path*" },
-    { "source": "/control/:path*", "destination": "/api/router?__route=control/:path*" }
+    {
+      "source": "/v1/:path*",
+      "destination": "https://michael-router.michaelluochen1.workers.dev/v1/:path*"
+    },
+    {
+      "source": "/control/:path*",
+      "destination": "https://michael-router.michaelluochen1.workers.dev/control/:path*"
+    }
   ],
   "functions": {
     "api/router.js": {
@@ -22,10 +30,22 @@
           "key": "Content-Security-Policy",
           "value": "default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         },
-        { "key": "X-Content-Type-Options", "value": "nosniff" },
-        { "key": "Referrer-Policy", "value": "no-referrer" },
-        { "key": "Permissions-Policy", "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=()" },
-        { "key": "X-Robots-Tag", "value": "noindex" }
+        {
+          "key": "X-Content-Type-Options",
+          "value": "nosniff"
+        },
+        {
+          "key": "Referrer-Policy",
+          "value": "no-referrer"
+        },
+        {
+          "key": "Permissions-Policy",
+          "value": "camera=(), microphone=(), geolocation=(), payment=(), usb=()"
+        },
+        {
+          "key": "X-Robots-Tag",
+          "value": "noindex"
+        }
       ]
     }
   ]
