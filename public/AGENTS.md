@@ -1,7 +1,7 @@
 # Use Michael Router
 
 Read `OPENAI_BASE_URL` and `OPENAI_API_KEY` from the environment.
-Set the base URL to `https://michael-router.vercel.app/v1`.
+Set the base URL to `https://michael-router.michaelluochen1.workers.dev/v1`.
 Use the shared password as the API key. Never hard-code, print, or commit it.
 Send `Authorization: Bearer <password>` with every request.
 
@@ -23,7 +23,7 @@ Use these recommended defaults:
 Group access being free does not make Claude or OpenAI calls free to Michael, the owner.
 Included models: zero marginal cost under a separate subscription plan, unmetered, still subject to the upstream provider's rate and capacity limits.
 
-Read [tested models](https://michael-router.vercel.app/docs/providers.html) before choosing another ID.
+Read [tested models](https://michael-router.michaelluochen1.workers.dev/docs/providers.html) before choosing another ID.
 Never use a paid OpenRouter ID.
 
 Effort defaults to medium for Claude, OpenAI, and Gemini.
@@ -52,4 +52,4 @@ For 400, fix the request or choose a tested model.
 For 429, wait for `Retry-After`.
 For 502 or 503, retry later. Contact the owner if the error persists.
 Keep the password unchanged for `provider_auth_failed` or `provider_not_configured`.
-Read the [API guide](https://michael-router.vercel.app/docs/api.html) for error details.
+Read the [API guide](https://michael-router.michaelluochen1.workers.dev/docs/api.html) for error details.
