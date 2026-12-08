@@ -128,6 +128,7 @@ export const openai = {
   usage: normalizeUsage,
   imagesPath: '/v1/images/generations',
   decisionsPath: '/v1/decisions',
+  responsesPath: '/v1/responses',
   prepareImages,
 };
 

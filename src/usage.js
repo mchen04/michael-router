@@ -181,6 +181,18 @@ export function normalizeDecisionUsage(u) {
   };
 }
 
+export function normalizeResponseUsage(u) {
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
+  const o = u;
+  return {
+    prompt_tokens: count(o.input_tokens ?? o.prompt_tokens),
+    completion_tokens: count(o.output_tokens ?? o.completion_tokens),
+    cached_tokens: count(o.input_tokens_details?.cached_tokens ?? o.prompt_tokens_details?.cached_tokens),
+    cache_write_tokens: count(o.input_tokens_details?.cache_write_tokens ?? o.prompt_tokens_details?.cache_write_tokens),
+    reasoning_tokens: count(o.output_tokens_details?.reasoning_tokens ?? o.completion_tokens_details?.reasoning_tokens),
+  };
+}
+
 /**
  * The usage counters of one forwarded request (non-zero metrics only).
  *   usage known and final -> tokens + cost (exact | estimated | unknown);
