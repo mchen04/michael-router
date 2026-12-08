@@ -2,10 +2,10 @@
 
 > One password-protected OpenAI Chat Completions endpoint for Claude, OpenAI, Gemini, included models, and free OpenRouter models.
 
-- [Agent guide](https://michael-router.vercel.app/AGENTS.md): Instructions for coding agents.
-- [Quick start](https://michael-router.vercel.app/): Connection setup and one request per provider.
-- [API guide](https://michael-router.vercel.app/docs/api.html): Authentication, routing, streaming, and errors.
-- [Tested models](https://michael-router.vercel.app/docs/providers.html): Live-tested IDs, including the two included models, and recommended defaults.
+- [Agent guide](https://michael-router.michaelluochen1.workers.dev/AGENTS.md): Instructions for coding agents.
+- [Quick start](https://michael-router.michaelluochen1.workers.dev/): Connection setup and one request per provider.
+- [API guide](https://michael-router.michaelluochen1.workers.dev/docs/api.html): Authentication, routing, streaming, and errors.
+- [Tested models](https://michael-router.michaelluochen1.workers.dev/docs/providers.html): Live-tested IDs, including the two included models, and recommended defaults.
 
 Recommended defaults: Claude `claude-opus-5-5`; OpenAI `gpt-6.1-sol`; Gemini `gemini-3.5-flash-lite`; OpenRouter `openrouter/free`.
 Effort defaults to medium for Claude, OpenAI, and Gemini.

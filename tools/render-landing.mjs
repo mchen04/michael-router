@@ -226,7 +226,7 @@ async function render(browser, origin, outDir, vp, scheme, { javaScript = true, 
       if (document.querySelectorAll('h1').length !== 1) problems.push('Expected one main heading');
       if (document.querySelectorAll('[data-copy]').length !== target.copies) problems.push(`Expected ${target.copies} copy examples`);
       if (document.querySelectorAll('.provider').length !== target.providers) problems.push(`Expected ${target.providers} providers`);
-      if (target.name === 'api' && !document.body.textContent.includes('https://michael-router.vercel.app/v1')) problems.push('Missing base URL');
+      if (target.name === 'api' && !document.body.textContent.includes('https://michael-router.michaelluochen1.workers.dev/v1')) problems.push('Missing base URL');
       if (!document.title || !document.querySelector('meta[name="description"]')?.content) problems.push('Missing page metadata');
       if (document.querySelector('style, [style], [onclick], script:not([src])')) problems.push('Inline code violates CSP');
       for (const nav of document.querySelectorAll('header .site-nav, footer .site-nav:first-child')) {
