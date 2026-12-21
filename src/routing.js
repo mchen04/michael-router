@@ -71,7 +71,7 @@ export function routeDecisionModel(name) {
 }
 
 export const AUTOMATIC_CHAIN = Object.freeze([
-  Object.freeze({ provider: 'claude', model: 'claude-opus-5-5' }),
+  Object.freeze({ provider: 'claude', model: 'claude-opus-5-6' }),
   Object.freeze({ provider: 'openai', model: 'gpt-6-astra' }),
   Object.freeze({ provider: 'morph', model: 'kimi-k3.1-pro' }),
 ]);
