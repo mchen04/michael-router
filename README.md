@@ -30,7 +30,7 @@ OpenRouter accepts only names ending in `:free` and `openrouter/free`.
 Paid models, model fallbacks, routing overrides, presets and plugins return 400 before any upstream call.
 The router also sets a zero-price provider guard.
 
-`automatic` tries `claude-opus-5-5`, `gpt-6-astra`, then `kimi-k3.1-pro` in that order.
+`automatic` tries `claude-opus-5-6`, `gpt-6-astra`, then `kimi-k3.1-pro` in that order.
 It skips missing keys and shared provider cooldowns. Invalid requests, authentication errors,
 context limits, safety refusals and successful replies stop the chain.
 Fallback stops at the first byte written to the client, including streamed tool calls.

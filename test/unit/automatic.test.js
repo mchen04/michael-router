@@ -5,7 +5,7 @@ import { makeHarness } from '../helpers/harness.js';
 import { createMemoryStore } from '../../src/store/memory.js';
 
 const STEPS = [
-  ['claude', 'claude-opus-5-5', 'ANTHROPIC_API_KEY'],
+  ['claude', 'claude-opus-5-6', 'ANTHROPIC_API_KEY'],
   ['openai', 'gpt-6-astra', 'OPENAI_API_KEY'],
   ['morph', 'kimi-k3.1-pro', 'MORPH_API_KEY'],
 ];
@@ -52,10 +52,10 @@ for (const [name, response, reason] of FALLBACKS) {
     assert.equal(r.headers.get('x-router-model'), 'gpt-6-astra');
     assert.equal(r.headers.get('x-router-provider'), 'openai');
     assert.equal(r.headers.get('x-router-fallback'), `claude:${reason}`);
-    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra']);
+    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6', 'gpt-6-astra']);
     await h.settle();
     const usage = (await h.call('/control/usage?days=1', { headers: bearer() })).json.models;
-    assert.equal(usage.find((row) => row.model === 'claude-opus-5-5').errors, 1);
+    assert.equal(usage.find((row) => row.model === 'claude-opus-5-6').errors, 1);
     assert.equal(usage.find((row) => row.model === 'gpt-6-astra').requests, 1);
   });
 }
@@ -90,7 +90,7 @@ test('Anthropic low-credit HTTP 400 advances automatic with quota_exhausted and 
   assert.equal(r.headers.get('x-router-provider'), 'openai');
   assert.equal(r.headers.get('x-router-model'), 'gpt-6-astra');
   assert.equal(r.headers.get('x-router-fallback'), 'claude:quota_exhausted');
-  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra']);
+  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6', 'gpt-6-astra']);
   assert.deepEqual(calls[1].body.tools, tools);
   await h.settle();
 });
@@ -100,7 +100,7 @@ for (const [name, message, extra, fallback] of [
   ['a 400 mentioning credit in other wording', 'Your credit card was declined; update billing details.', {}, ''],
   ['a low-credit-worded safety refusal 400', `${LOW_CREDIT_MESSAGE} This request was blocked by our safety policy.`, {}, ''],
   ['a validation 400 quoting the low-credit diagnostic', `messages.0.content.0.text: unexpected value "${LOW_CREDIT_MESSAGE}"`, {}, ''],
-  ['a named claude-opus-5-5 request', LOW_CREDIT_MESSAGE, { model: 'claude-opus-5-5' }, null],
+  ['a named claude-opus-5-6 request', LOW_CREDIT_MESSAGE, { model: 'claude-opus-5-6' }, null],
 ]) {
   test(`${name} stays terminal at claude with one upstream call`, async (t) => {
     const { h, calls } = await setup(t, () => claudeError(message));
@@ -108,7 +108,7 @@ for (const [name, message, extra, fallback] of [
     assert.equal(r.status, 400);
     assert.equal(r.headers.get('x-router-provider'), 'claude');
     assert.equal(r.headers.get('x-router-fallback'), fallback);
-    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5']);
+    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6']);
     await h.settle();
   });
 }
@@ -116,8 +116,8 @@ for (const [name, message, extra, fallback] of [
 test('a successful premium answer stops automatic immediately', async (t) => {
   const { h, calls } = await setup(t, (call) => ok(call.provider));
   const r = await post(h);
-  assert.equal(r.json.model, 'claude-opus-5-5');
-  assert.equal(r.headers.get('x-router-model'), 'claude-opus-5-5');
+  assert.equal(r.json.model, 'claude-opus-5-6');
+  assert.equal(r.headers.get('x-router-model'), 'claude-opus-5-6');
   assert.equal(r.headers.get('x-router-fallback'), '');
   assert.equal(calls.length, 1);
   await h.settle();
@@ -151,7 +151,7 @@ for (const [name, status, respond, retryAfter] of [
     assert.doesNotMatch(r.text, /morph/i);
     assert.equal(r.headers.get('retry-after'), retryAfter);
     for (const [, model] of STEPS) assert.ok(r.json.error.message.includes(model));
-    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra', 'morph-kimik31']);
+    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6', 'gpt-6-astra', 'morph-kimik31']);
     const repeated = await post(h);
     assert.equal(repeated.status, status);
     assert.equal(repeated.headers.get('retry-after'), retryAfter);
@@ -170,9 +170,9 @@ test('cooldowns share state across handlers, bypass explicit requests and recove
   healthy = true;
   const other = await makeHarness({ clock, store, env: KEYS });
   assert.equal((await post(other)).headers.get('x-router-fallback'), 'claude:cooldown');
-  assert.equal((await post(h, { model: 'claude-opus-5-5' })).json.model, 'claude-opus-5-5');
+  assert.equal((await post(h, { model: 'claude-opus-5-6' })).json.model, 'claude-opus-5-6');
   clock.advance(30_000);
-  assert.equal((await post(other)).json.model, 'claude-opus-5-5');
+  assert.equal((await post(other)).json.model, 'claude-opus-5-6');
   assert.deepEqual(calls.map((call) => call.provider), ['claude', 'openai', 'openai', 'claude', 'claude']);
   await h.settle();
   await other.settle();
@@ -264,7 +264,7 @@ for (const [model, upstream] of [['kimi-k3.1-pro', 'morph-kimik31'], ['deepseek-
 
 test('explicit models never fall back and Morph variants are refused before any upstream call', async (t) => {
   const { h, calls } = await setup(t, () => error(429));
-  for (const model of ['morph-dsv41flash', 'morph-kimik31', 'claude-opus-5-5', 'gpt-6.1-sol']) assert.equal((await post(h, { model })).status, 429);
+  for (const model of ['morph-dsv41flash', 'morph-kimik31', 'claude-opus-5-6', 'gpt-6.1-sol']) assert.equal((await post(h, { model })).status, 429);
   assert.equal(calls.length, 4);
   for (const model of ['morph-paid', 'morph-dsv41flash-1017', 'morph-paid/vendor:free']) {
     const r = await post(h, { model });
@@ -299,7 +299,7 @@ test('models exposes both 1,000,000-token Morph contexts and automatic order', a
     assert.equal(entry.owned_by, 'included');
   }
   assert.doesNotMatch(r.text, /morph/i);
-  assert.match(r.json.data.find((entry) => entry.id === 'automatic').description, /claude-opus-5-5 then gpt-6-astra then kimi-k3.1-pro/);
+  assert.match(r.json.data.find((entry) => entry.id === 'automatic').description, /claude-opus-5-6 then gpt-6-astra then kimi-k3.1-pro/);
 });
 
 test('a pre-commit stream failure selects the next provider and reports its model in chunks and headers', async (t) => {
@@ -382,7 +382,7 @@ test('automatic reaches Morph in order and streams its concrete model', async (t
   assert.equal(r.headers.get('x-router-provider'), 'morph');
   assert.equal(r.headers.get('x-router-fallback'), 'claude:unavailable,openai:unavailable');
   assert.ok(r.text.includes('"model":"kimi-k3.1-pro"'));
-  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-5', 'gpt-6-astra', 'morph-kimik31']);
+  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6', 'gpt-6-astra', 'morph-kimik31']);
   await h.settle();
 });
 

@@ -17,12 +17,12 @@ const snippets = (html) => [...html.matchAll(/<pre\b[^>]*>([\s\S]*?)<\/pre>/gi)]
 const modelsIn = (code) => [...code.matchAll(/["']?model["']?\s*[:=]\s*["']([^"']+)["']/g)].map((match) => match[1]);
 
 const testedModels = {
-  claude: ['claude-fable-5-1', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8', 'claude-haiku-4-5'],
+  claude: ['claude-fable-5-1', 'claude-opus-5-6', 'claude-opus-5-5', 'claude-sonnet-5-5', 'claude-haiku-5-5', 'claude-opus-5', 'claude-sonnet-5', 'claude-opus-4-8', 'claude-haiku-4-5'],
   openai: ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-mini', 'gpt-5.4-nano', 'o3'],
   gemini: ['gemini-3.6-flash', 'gemini-3.5-flash-lite'],
   openrouter: ['openrouter/free', 'nvidia/nemotron-3-ultra-550b-a55b:free', 'nvidia/nemotron-3.5-super-vl:free', 'nvidia/nemotron-3.5-lightning:free', 'poolside/laguna-s-2.1:free', 'cohere/north-mini-code:free'],
 };
-const recommendedModels = { claude: 'claude-opus-5-5', openai: 'gpt-6.1-sol', gemini: 'gemini-3.5-flash-lite', openrouter: 'openrouter/free' };
+const recommendedModels = { claude: 'claude-opus-5-6', openai: 'gpt-6.1-sol', gemini: 'gemini-3.5-flash-lite', openrouter: 'openrouter/free' };
 
 function assertLocalReference(reference, file) {
   const origin = 'https://public.test';

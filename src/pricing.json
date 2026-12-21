@@ -60,6 +60,19 @@
       "max_output": 128000,
       "sampling": false
     },
+    "claude-opus-5-6": {
+      "provider": "claude",
+      "input": 4,
+      "output": 20,
+      "cache_read": 0.2,
+      "cache_write": 5,
+      "assumed": [
+        "cache_write"
+      ],
+      "context_length": 1000000,
+      "max_output": 128000,
+      "sampling": false
+    },
     "claude-opus-5-5": {
       "provider": "claude",
       "input": 4,
