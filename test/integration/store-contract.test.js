@@ -220,16 +220,16 @@ const CASES = [
       const keep = { retainFromDay: '2025-09-17' };
       await store.addUsage('2026-10-20', [e('requests', 1), e('input_tokens', 10)], keep);
       await store.addUsage('2026-10-21', [e('requests', 1), e('requests', 2), e('input_tokens', 5)], keep);
-      await store.addUsage('2026-10-21', [e('requests', 4), e('requests', 1, 'claude-opus-5-5')], keep);
+      await store.addUsage('2026-10-21', [e('requests', 4), e('requests', 1, 'claude-opus-5-6')], keep);
       await store.addUsage('2026-10-21', [], keep);
       const day = (/** @type {string} */ d, /** @type {string} */ metric, /** @type {number} */ value, model = 'claude-haiku-5-5') => ({ day: d, ...e(metric, value, model) });
-      assert.deepEqual(sorted(await store.readUsage('2026-10-21', '2026-10-21')), sorted([day('2026-10-21', 'requests', 7), day('2026-10-21', 'input_tokens', 5), day('2026-10-21', 'requests', 1, 'claude-opus-5-5')]));
+      assert.deepEqual(sorted(await store.readUsage('2026-10-21', '2026-10-21')), sorted([day('2026-10-21', 'requests', 7), day('2026-10-21', 'input_tokens', 5), day('2026-10-21', 'requests', 1, 'claude-opus-5-6')]));
       assert.equal((await store.readUsage('2026-10-20', '2026-10-21')).length, 5);
       assert.deepEqual(await store.readUsage('2026-10-22', '2026-10-30'), []);
       const total = (/** @type {string} */ metric, /** @type {number} */ value, model = 'claude-haiku-5-5') => ({ provider: 'claude', model, metric, value });
       assert.deepEqual(
         sorted(await store.readUsageSummary('2026-10-20', '2026-10-21')),
-        sorted([total('requests', 8), total('input_tokens', 15), total('requests', 1, 'claude-opus-5-5')]),
+        sorted([total('requests', 8), total('input_tokens', 15), total('requests', 1, 'claude-opus-5-6')]),
         'the summary sums each counter across the inclusive range',
       );
       assert.deepEqual(await store.readUsageSummary('2026-10-22', '2026-10-30'), []);

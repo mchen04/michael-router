@@ -6,7 +6,7 @@ import { PRICING } from '../../src/pricing.js';
 
 const messages = [{ role: 'user', content: 'Hello' }];
 const sent = (adapter, body) => JSON.parse(String(adapter.prepare(body, JSON.stringify(body)).payload));
-const claude = (body = {}) => buildRequest({ messages, ...body }, { model: 'claude-opus-5-5', cache: false }).body;
+const claude = (body = {}) => buildRequest({ messages, ...body }, { model: 'claude-opus-5-6', cache: false }).body;
 
 for (const stream of [false, true]) {
   test(`omitted effort defaults to medium for every direct provider with stream=${stream}`, () => {

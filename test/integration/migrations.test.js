@@ -142,7 +142,7 @@ test('migration 2 adds only cooldown storage and preserves migration 1 data', as
   await withClient(url, (c) => c.query(`
     INSERT INTO michael_router.provider_keys VALUES ('claude', 'kept-record', '2026-10-21T12:00:00Z');
     INSERT INTO michael_router.events (event) VALUES ('{"kind":"auth","kept":true}');
-    INSERT INTO michael_router.usage_daily VALUES ('2026-10-21', 'claude', 'claude-opus-5-5', 'requests', 3);
+    INSERT INTO michael_router.usage_daily VALUES ('2026-10-21', 'claude', 'claude-opus-5-6', 'requests', 3);
     INSERT INTO michael_router.auth_sources (source, failures) VALUES ('kept-source', 2);
   `));
   const before = await dumpRouterTables(url);

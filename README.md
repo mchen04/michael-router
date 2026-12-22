@@ -18,7 +18,7 @@ The first matching rule wins:
 
 | `model` | Provider |
 |---------|----------|
-| exactly `automatic` | Claude Opus 5.5, then GPT-6 Astra, then the Kimi included model, only on availability, rate or quota failure |
+| exactly `automatic` | Claude Opus 5.6, then GPT-6 Astra, then the Kimi included model, only on availability, rate or quota failure |
 | exactly `kimi-k3.1-pro` or `deepseek-v4.1-flash` | Included models |
 | contains `/` (for example `openrouter/free`) | OpenRouter, name forwarded unchanged |
 | starts with `claude-` | Claude, translated to the Anthropic Messages API |
