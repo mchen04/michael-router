@@ -18,7 +18,7 @@ The first matching rule wins:
 
 | `model` | Provider |
 |---------|----------|
-| exactly `automatic` | Claude Opus 5.6, then GPT-6 Astra, then the Kimi included model, only on availability, rate or quota failure |
+| exactly `automatic` | Claude Opus 5.6, then GPT-6 Astra (not with tools), then the Kimi included model, only on availability, rate or quota failure |
 | exactly `kimi-k3.1-pro` or `deepseek-v4.1-flash` | Included models |
 | contains `/` (for example `openrouter/free`) | OpenRouter, name forwarded unchanged |
 | starts with `claude-` | Claude, translated to the Anthropic Messages API |
@@ -31,6 +31,7 @@ Paid models, model fallbacks, routing overrides, presets and plugins return 400 
 The router also sets a zero-price provider guard.
 
 `automatic` tries `claude-opus-5-6`, `gpt-6-astra`, then `kimi-k3.1-pro` in that order.
+Requests with tools skip `gpt-6-astra`, which refuses them on Chat Completions.
 It skips missing keys and shared provider cooldowns. Invalid requests, authentication errors,
 context limits, safety refusals and successful replies stop the chain.
 Fallback stops at the first byte written to the client, including streamed tool calls.

@@ -676,6 +676,8 @@ The CLI stores its owner password separately and never falls back to the user pa
 
 `src/routing.js` owns the ordered chain and the table-driven `classifyFallback` function.
 The steps are `claude-opus-5-6`, `gpt-6-astra` and `kimi-k3.1-pro`, in that order.
+A step marked `tools: false` is skipped for requests that carry tools: `gpt-6-astra` refuses them on
+Chat Completions with a 400, which is terminal and would end the chain before Kimi.
 `src/proxy.js` uses the same single-provider attempt path for explicit and automatic calls.
 An automatic step is visited once, with the existing optional second-key billing retry inside
 that attempt. A success stops immediately. Failed upstream attempts retain error accounting;

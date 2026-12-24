@@ -12,7 +12,7 @@ import { modelList } from './pricing.js';
 import * as claude from './providers/claude.js';
 import { bodyError, createRelay, gemini, openrouter, openai, morph } from './providers/passthrough.js';
 import { scrubJson, scrubParsed, scrubResponse } from './redact.js';
-import { AUTOMATIC_CHAIN, classifyFallback, cooldownEnd, retryableBilling, routeDecisionModel, routeImageModel, routeModel } from './routing.js';
+import { AUTOMATIC_CHAIN, classifyFallback, cooldownEnd, retryableBilling, routeDecisionModel, routeImageModel, routeModel, usesTools } from './routing.js';
 import { DONE, createSSEParser, serializeJson } from './sse.js';
 import { normalizeDecisionUsage, normalizeImageUsage, normalizeResponseUsage, recordUsage } from './usage.js';
 import { VERSION } from './version.js';
@@ -169,11 +169,16 @@ export async function chatCompletions(ctx) {
 async function automaticCompletion(ctx, json) {
   const deadlineAtMs = ctx.startedAtMs + Math.min(ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS, AUTOMATIC_TIMEOUT_MS);
   const skipped = [];
+  const tools = usesTools(json);
   for (const step of AUTOMATIC_CHAIN) {
     const { provider, model } = step;
     if (ctx.request.signal.aborted) return clientGone(ctx, { ...step, headers: {} });
     if (!ctx.keys[provider]?.configured) {
       skipped.push({ ...step, reason: classifyFallback({ configured: false }) });
+      continue;
+    }
+    if (tools && step.tools === false) {
+      skipped.push({ ...step, reason: 'tools_unsupported' });
       continue;
     }
     if (deadlineAtMs - ctx.now() < AUTOMATIC_MIN_ATTEMPT_MS) {
@@ -207,7 +212,7 @@ async function automaticCompletion(ctx, json) {
   }
   ctx.log.provider = undefined;
   ctx.log.model = undefined;
-  const rateLimited = skipped.every((s) => (s.cause ?? s.reason) === 'rate_limited');
+  const rateLimited = skipped.filter((s) => s.reason !== 'tools_unsupported').every((s) => (s.cause ?? s.reason) === 'rate_limited');
   const deadlines = skipped.filter((s) => s.untilMs !== undefined).map((s) => s.untilMs);
   const retryAfter = Math.max(1, Math.ceil(((deadlines.length ? Math.min(...deadlines) : cooldownEnd(null, ctx.now())) - ctx.now()) / 1000));
   return ctx.fail(rateLimited ? 429 : 503, 'all_providers_unavailable',
@@ -797,7 +802,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
 export function listModels(ctx) {
   const data = modelList((provider) => Boolean(ctx.keys[provider]?.configured));
   if (AUTOMATIC_CHAIN.some((step) => ctx.keys[step.provider]?.configured)) {
-    data.push({ id: 'automatic', object: 'model', created: 0, owned_by: 'router', description: AUTOMATIC_CHAIN.map((step) => step.model).join(' then ') + '; fallback only on unavailability, rate limits or exhausted quota.' });
+    data.push({ id: 'automatic', object: 'model', created: 0, owned_by: 'router', description: AUTOMATIC_CHAIN.map((step) => step.model).join(' then ') + '; fallback only on unavailability, rate limits or exhausted quota. Requests with tools skip gpt-6-astra.' });
   }
   return jsonResponse(200, { object: 'list', data });
 }
