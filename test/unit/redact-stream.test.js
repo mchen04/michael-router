@@ -56,12 +56,19 @@ test('text that could begin a key waits for the next piece only; a keep-alive co
   assert.equal(s.push(text(' are here.')), text('s') + text(' are here.'));
 });
 
-test('a sentence that ends in the first letters of a key does not hold back the tool call after it', () => {
+test('a sentence that ends like the start of a key or database URL does not hold back the tool call after it', () => {
+  for (const [sentence, rest] of [['checking the details', KEY.slice(1)], ['writing the post', DATABASE_URL.slice(4)]]) {
+    const s = scrubber();
+    assert.equal(s.push(text(sentence)), '');
+    assert.equal(s.push(toolArgs(0, '{"q":')), text(sentence) + toolArgs(0, '{"q":'));
+    assert.equal(joinedText(s.push(text(`${rest} done`)) + s.end()), '[redacted] done', 'what was sent still counts as the start of the value');
+  }
+});
+
+test('most of a key is not sent when a tool call comes between its pieces', () => {
   const s = scrubber();
-  assert.equal(s.push(text('checking the details')), '');
-  assert.equal(s.push(toolArgs(0, '{"q":')), text('checking the details') + toolArgs(0, '{"q":'));
-  const rest = s.push(text(`${KEY.slice(1)} done`)) + s.end();
-  assert.equal(joinedText(rest), '[redacted] done', 'the letter already sent still counts as the start of the key');
+  const sent = s.push(text(`key ${KEY.slice(0, -1)}`)) + s.push(toolArgs(0, '{}')) + s.push(text(`${KEY.slice(-1)} end`)) + s.end();
+  assert.equal(joinedText(sent), 'key [redacted] end');
 });
 
 test('the end of the stream sends what still waits, unchanged', () => {

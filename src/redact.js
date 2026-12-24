@@ -198,9 +198,10 @@ const isJoined = (path) => {
  * order, and comments (keep-alives) never wait.
  *
  * When a choice moves on to another field (thinking to text, text to a tool call), a possible
- * start shorter than MIN_VALUE_LENGTH is sent, so that a sentence ending in "s" cannot hold back
- * the rest of the reply. The scrubber remembers it: if the field resumes and completes the value,
- * the rest of the value is removed.
+ * start is sent unless it shows more than a quarter of a value, so that a thought ending in "s"
+ * (`sk-…`) or "post" (`postgres://…`) cannot hold back the rest of the reply. The scrubber
+ * remembers it: if the field resumes and completes the value, the rest of the value is removed.
+ * Tool arguments are JSON, so they end in "}" and never need this.
  * @param {string[]} values from a redactor: longest first
  */
 export function createStreamScrubber(values) {
@@ -216,6 +217,7 @@ export function createStreamScrubber(values) {
   /** @type {Map<string, Field>} */
   const fields = new Map();
   const longest = values[0]?.length ?? 0;
+  const overAQuarter = values.map((v) => v.slice(0, Math.floor(v.length / 4) + 1));
 
   /** Where a configured value that is still arriving may start in `text`. @param {string} text */
   function possibleStart(text) {
@@ -326,7 +328,10 @@ export function createStreamScrubber(values) {
       const choices = Array.isArray(/** @type {any} */ (json)?.choices) ? /** @type {any} */ (json).choices : [];
       choices.forEach((/** @type {any} */ choice, /** @type {number} */ i) => {
         const prefix = `/choices/${Number.isInteger(choice?.index) ? choice.index : i}/`;
-        for (const [path, field] of fields) if (path.startsWith(prefix) && !extended.has(field) && field.tail.length < MIN_VALUE_LENGTH) release(field);
+        for (const [path, field] of fields) {
+          if (!path.startsWith(prefix) || path.includes('/tool_calls/') || extended.has(field)) continue;
+          if (!overAQuarter.some((start) => field.tail.includes(start))) release(field);
+        }
       });
       return sendDecided();
     },

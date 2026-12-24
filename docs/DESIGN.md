@@ -480,8 +480,9 @@ as zero.
   in a possible start of a value. Whole events wait, not parts of their text, so an event with
   nothing to replace is sent with the bytes it came with. A held event does not count as output yet,
   so automatic selection may still move to another provider.
-  When a choice moves on to another field, a possible start shorter than 4 characters is sent, so a
-  sentence ending in "s" does not hold back the tool call after it.
+  When a choice moves on from text or thinking, a possible start is sent unless it shows more than a
+  quarter of a value, so a sentence ending in "s" or "post" does not hold back the tool call after
+  it. If the field resumes and completes the value, the rest of the value is replaced.
 - `src/log.js` emits one JSON line per request with allowlisted fields only:
   `request_id, route, method, status, provider, model, duration_ms, upstream_ms, store_ms,
   error_code, cold`. Unknown fields are dropped. Unexpected exceptions log `request_id` and the
