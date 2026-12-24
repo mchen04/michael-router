@@ -96,6 +96,11 @@ lists the models the gateway has metadata and prices for.
 2. `gpt-6-astra` on `openai`.
 3. `kimi-k3.1-pro` on `included`.
 
+A request with a non-empty `tools` list, or with `tool_calls` or `role: "tool"` messages, uses
+only `claude-opus-5-6` and then `kimi-k3.1-pro`. `gpt-6-astra` refuses function tools on Chat
+Completions at any `reasoning_effort`, so automatic skips it with reason `tools_unsupported` and
+sets no cooldown. Requests without tools use all three models.
+
 A provider without a configured primary key or stored override is skipped.
 An active provider cooldown is also skipped. Explicit model requests bypass cooldowns and never
 move to another model, including explicit `kimi-k3.1-pro` and `deepseek-v4.1-flash` requests.
@@ -158,12 +163,13 @@ blocked by cooldowns.
 The response body `model`, streaming chunks and `x-router-model` name the model that answered.
 `x-router-provider` names its provider. `x-router-fallback` lists earlier skipped steps and
 reasons in order, for example `claude:rate_limited,openai:cooldown`.
-Reasons are `not_configured`, `cooldown`, `rate_limited`, `quota_exhausted`, `unavailable` and `deadline_exhausted`.
+Reasons are `not_configured`, `tools_unsupported`, `cooldown`, `rate_limited`, `quota_exhausted`, `unavailable` and `deadline_exhausted`.
 The header is empty when the first step answers.
 Usage belongs to the answering model; failed upstream attempts retain error accounting.
 
 When no step can answer, the gateway returns `all_providers_unavailable` with HTTP 503,
 or HTTP 429 when every step's failure was a rate limit, including active rate-limit cooldowns.
+A `tools_unsupported` skip is not a failure and does not count toward that choice.
 The error message lists all model steps and safe skip reasons without keys or upstream messages.
 `Retry-After` is the ceiling in seconds until the soonest known cooldown end, at least 1 second.
 When no cooldown is known, it is 30 seconds. Missing-key skips do not shorten real cooldowns.
@@ -227,6 +233,8 @@ For streams, the router sets `stream_options.include_usage = true` and removes u
 Included models use the upstream Chat Completions endpoint with Bearer authentication.
 Request and response fields pass through, including tools, with model IDs translated at the boundary.
 Responses and streamed chunks echo the model ID sent by the caller.
+`gpt-6-astra` answers 400 to function tools on this endpoint at any `reasoning_effort`. To use tools
+with it, send an OpenAI Responses body to `POST /v1/responses`, which does not stream.
 Included models receive no default effort field. Streaming usage is requested and unrequested usage-only
 chunks are removed as for OpenAI. See the operator guide for environment configuration.
 

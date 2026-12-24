@@ -72,9 +72,16 @@ export function routeDecisionModel(name) {
 
 export const AUTOMATIC_CHAIN = Object.freeze([
   Object.freeze({ provider: 'claude', model: 'claude-opus-5-6' }),
-  Object.freeze({ provider: 'openai', model: 'gpt-6-astra' }),
+  // Refuses function tools on Chat Completions with a 400, which would end the chain before Kimi.
+  Object.freeze({ provider: 'openai', model: 'gpt-6-astra', tools: false }),
   Object.freeze({ provider: 'morph', model: 'kimi-k3.1-pro' }),
 ]);
+
+/** @param {Record<string, any>} body a chat completions request */
+export function usesTools(body) {
+  return body.tools?.length > 0 ||
+    (Array.isArray(body.messages) && body.messages.some((m) => m?.role === 'tool' || m?.tool_calls?.length > 0));
+}
 
 export function retryableBilling(status, info) {
   if (![401, 402, 403, 429].includes(status)) return false;

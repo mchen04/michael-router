@@ -81,16 +81,16 @@ for (const [name, response, status] of STOPS) {
   });
 }
 
-test('Anthropic low-credit HTTP 400 advances automatic with quota_exhausted and the backup answers a tool request', async (t) => {
+test('Anthropic low-credit HTTP 400 advances automatic with quota_exhausted and Kimi answers a tool request', async (t) => {
   const tools = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object', properties: {} } } }];
   const { h, calls } = await setup(t, (call) => call.provider === 'claude' ? claudeError(LOW_CREDIT_MESSAGE) : ok(call.provider));
   const r = await post(h, { tools });
   assert.equal(r.status, 200);
-  assert.equal(r.json.model, 'gpt-6-astra');
-  assert.equal(r.headers.get('x-router-provider'), 'openai');
-  assert.equal(r.headers.get('x-router-model'), 'gpt-6-astra');
-  assert.equal(r.headers.get('x-router-fallback'), 'claude:quota_exhausted');
-  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6', 'gpt-6-astra']);
+  assert.equal(r.json.model, 'kimi-k3.1-pro');
+  assert.equal(r.headers.get('x-router-provider'), 'morph');
+  assert.equal(r.headers.get('x-router-model'), 'kimi-k3.1-pro');
+  assert.equal(r.headers.get('x-router-fallback'), 'claude:quota_exhausted,openai:tools_unsupported');
+  assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6', 'morph-kimik31']);
   assert.deepEqual(calls[1].body.tools, tools);
   await h.settle();
 });
@@ -340,18 +340,86 @@ for (const tools of [false, true]) {
   });
 }
 
-test('tools and tool results fall back before commitment with payload preserved', async (t) => {
-  const tools = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }];
-  const messages = [{ role: 'user', content: 'look up' }, { role: 'assistant', content: null, tool_calls: [{ id: 'call_0', type: 'function', function: { name: 'lookup', arguments: '{}' } }] }, { role: 'tool', tool_call_id: 'call_0', content: 'result' }];
-  const { h, calls } = await setup(t, (call) => call.provider === 'claude' ? error(503) : sse([chunk({ tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] }), chunk({}, 'tool_calls'), '[DONE]']));
-  const r = await post(h, { tools, messages, stream: true });
-  assert.equal(r.headers.get('x-router-provider'), 'openai');
-  assert.ok(r.text.includes('tool_calls'));
-  assert.deepEqual(calls[1].body.tools, tools);
-  assert.deepEqual(calls[1].body.messages, messages);
-  assert.deepEqual(calls.map((call) => call.provider), ['claude', 'openai']);
+// Intent: POB2-47 approved part router-kimi-next. Claude busy must not end a tool request at
+// gpt-6-astra, which refuses function tools on Chat Completions (message as OpenAI sent it, 2026-12-23).
+const TOOLS = [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }];
+const TOOL_CALL = { id: 'call_0', type: 'function', function: { name: 'lookup', arguments: '{}' } };
+const refusesTools = (call) => call.provider === 'openai' && (call.body.tools || call.body.messages.some((m) => m.role === 'tool'))
+  ? error(400, 'invalid_request_error', "Function tools with reasoning_effort are not supported for gpt-6-astra in /v1/chat/completions.")
+  : null;
+const history = [{ role: 'user', content: 'look up' }, { role: 'assistant', content: null, tool_calls: [TOOL_CALL] }, { role: 'tool', tool_call_id: 'call_0', content: 'result' }];
+
+for (const [name, request] of [
+  ['tools', { tools: TOOLS }],
+  ['tool history without a tools list', { messages: history }],
+  ['a tool call without its result', { messages: history.slice(0, 2) }],
+  ['a tool result without its call', { messages: [history[0], history[2]] }],
+]) {
+  for (const stream of [false, true]) {
+    test(`Claude 529 with ${name} is answered by Kimi, stream=${stream}`, async (t) => {
+      const { h, calls } = await setup(t, (call) => {
+        if (call.provider === 'claude') return error(529);
+        return refusesTools(call) ?? (stream ? sse([chunk({ tool_calls: [{ index: 0, ...TOOL_CALL }] }), chunk({}, 'tool_calls'), '[DONE]']) : ok(call.provider));
+      });
+      const r = await post(h, { ...request, stream });
+      assert.equal(r.status, 200);
+      assert.equal(r.headers.get('x-router-model'), 'kimi-k3.1-pro');
+      assert.equal(r.headers.get('x-router-fallback'), 'claude:unavailable,openai:tools_unsupported');
+      assert.ok(r.text.includes(stream ? '"tool_calls"' : '"answer"'));
+      assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6', 'morph-kimik31']);
+      if (request.tools) assert.deepEqual(calls[1].body.tools, TOOLS);
+      if (request.messages) assert.deepEqual(calls[1].body.messages, request.messages);
+      await h.settle();
+    });
+  }
+}
+
+test('an empty tools list still falls back to gpt-6-astra', async (t) => {
+  const { h } = await setup(t, (call) => call.provider === 'claude' ? error(529) : ok(call.provider));
+  const r = await post(h, { tools: [] });
+  assert.equal(r.headers.get('x-router-model'), 'gpt-6-astra');
+  assert.equal(r.headers.get('x-router-fallback'), 'claude:unavailable');
   await h.settle();
 });
+
+test('skipping gpt-6-astra for tools sets no cooldown for it', async (t) => {
+  const { h } = await setup(t, (call) => call.provider === 'claude' ? error(529) : ok(call.provider), { clock: fakeClock() });
+  await post(h, { tools: TOOLS });
+  const r = await post(h);
+  assert.equal(r.headers.get('x-router-model'), 'gpt-6-astra');
+  assert.equal(r.headers.get('x-router-fallback'), 'claude:cooldown');
+  await h.settle();
+});
+
+test('a named gpt-6-astra request with tools still reaches OpenAI and returns its refusal', async (t) => {
+  const { h, calls } = await setup(t, (call) => refusesTools(call) ?? ok(call.provider));
+  const r = await post(h, { model: 'gpt-6-astra', tools: TOOLS });
+  assert.equal(r.status, 400);
+  assert.equal(r.headers.get('x-router-fallback'), null);
+  assert.deepEqual(calls.map((call) => call.model), ['gpt-6-astra']);
+  await h.settle();
+});
+
+test('Claude 400 for bad input still stops a tool request', async (t) => {
+  const { h, calls } = await setup(t, () => claudeError('messages: field required'));
+  const r = await post(h, { tools: TOOLS });
+  assert.equal(r.status, 400);
+  assert.equal(r.headers.get('x-router-fallback'), '');
+  assert.equal(calls.length, 1);
+  await h.settle();
+});
+
+for (const [name, status, expected] of [['unavailable', 529, 503], ['rate limited', 429, 429]]) {
+  test(`a tool request with Claude and Kimi ${name} is all_providers_unavailable with ${expected}`, async (t) => {
+    const { h, calls } = await setup(t, () => error(status), { clock: fakeClock() });
+    const r = await post(h, { tools: TOOLS });
+    assert.equal(r.status, expected);
+    assert.equal(r.json.error.code, 'all_providers_unavailable');
+    assert.match(r.json.error.message, /gpt-6-astra \(openai:tools_unsupported\)/);
+    assert.deepEqual(calls.map((call) => call.model), ['claude-opus-5-6', 'morph-kimik31']);
+    await h.settle();
+  });
+}
 
 test('Claude output followed by an error in the same frame cannot restart on another provider', async (t) => {
   const { h, calls } = await setup(t, () => sse([
