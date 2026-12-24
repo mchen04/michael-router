@@ -139,7 +139,8 @@ request got a 429, and that the correct password is then refused with `source_bl
   evaluated (tests prove it with a verifier spy and with a wrong password that yields 503, not 401).
 - **Misconfiguration** — a missing or malformed `ROUTER_PASSWORD_HASH` / `ROUTER_PASSWORD` (or
   both set, or a password shorter than 12 characters), `ROUTER_SECRET` (< 32 bytes), store
-  variables, a set `ROUTER_FORWARD_SECRET` (< 32 bytes), limiter tunables, provider env keys or base-URL overrides — makes every protected
+  variables, or a malformed `ROUTER_FORWARD_SECRET` (< 32 bytes), limiter tunable, provider env
+  key or base-URL override — makes every protected
   route fail closed. Missing credentials return 401; configuration details require a verified password and working limiter. The static
   landing page keeps working.
 - `ROUTER_STORE=memory` is refused when `VERCEL` is set or `NODE_ENV=production`. There is no

@@ -525,7 +525,8 @@ limit is refused before the body is read), `x-router-cache: off` (Claude only, Â
 when proxy headers are trusted (on Vercel, or with `TRUST_PROXY_HEADERS=1`),
 `x-vercel-forwarded-for` and then `x-real-ip` for the source address the wrong-password limiter
 uses. With `x-router-forward-secret`, which Vercel adds to the requests it forwards, that address
-comes from `x-forwarded-for`; without the right value both are ignored. Bodies are parsed as JSON whatever `content-type` says. Everything else is ignored.
+comes from `x-forwarded-for`; without the right value both are ignored. Bodies are parsed as JSON
+whatever `content-type` says. Everything else is ignored.
 
 Response headers on protected routes:
 
