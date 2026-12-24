@@ -246,7 +246,9 @@ Other provider preferences remain intact.
 These fields follow [OpenRouter provider selection](https://openrouter.ai/docs/guides/routing/provider-selection#max-price), checked on 2026-10-29.
 
 Success responses preserve status and content type.
-The router scrubs known secrets from JSON values, error codes, headers and stream events.
+Model output is returned unchanged, including long links, ids and tool arguments, with one exception:
+the router replaces its own configured secrets (provider keys, passwords, database URLs) with `[redacted]`
+in every JSON string and stream event. Error messages and codes also lose anything shaped like a key.
 A 200 response containing only an error becomes an error response.
 
 ### 3.1.1 Fallback keys
@@ -344,15 +346,17 @@ It shares authentication, limits, events, redaction, error mapping and the fallb
     `output_format=jpeg, output_compression=80, n=3`.
 - A response still over 4.5 MB (an explicit png or compression 100, a very large size) returns
   502 `response_too_large`. The provider has already billed it, so its usage is recorded.
-- The response is the provider's JSON. Known secrets are scrubbed from every value except
-  `data[].b64_json` values written in strict base64, which no key can match.
+- The response is the provider's JSON. Configured secrets are scrubbed from every value except
+  `data[].b64_json` values written in strict base64.
 - Usage maps `input_tokens` to `prompt_tokens` and `output_tokens` to `completion_tokens`, and counts
   the images returned in `images` (§5.2).
 
 ## 4. Streaming
 
 With `stream: true` the response is `text/event-stream` with status 200 and events are relayed
-as the provider produces them (no buffering).
+as the provider produces them. An event waits for the next one only while its text ends in
+characters that could begin one of the router's own secrets (§3.1). Events keep their order, and
+comment lines never wait.
 
 - `openai`, `gemini`, `openrouter`: the provider's events, re-serialized (comment lines such as
   `: OPENROUTER PROCESSING` are kept).

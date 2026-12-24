@@ -1,7 +1,8 @@
+// What errors, log lines and usage labels lose, and what replies lose: docs/SECURITY.md §5.
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { EXCEPTION_FIELDS, LOG_FIELDS, createLogger } from '../../src/log.js';
-import { REDACTED, createRedactor, scrub, scrubJson, scrubParsed, scrubResponse } from '../../src/redact.js';
+import { REDACTED, createRedactor, scrub, scrubParsed, scrubReply } from '../../src/redact.js';
 import { ENV_KEYS, PASSWORD, ROUTER_SECRET, DATABASE_PASSWORD } from '../helpers/fixtures.js';
 
 test('redaction patterns: sk-ant, sk-or, AIza, Bearer, long hex and base64 tokens', () => {
@@ -30,24 +31,15 @@ test('redaction leaves ordinary text, model ids and short tokens alone', () => {
   }
 });
 
-test('scrubbing an already-parsed response matches scrubbing its serialized text', () => {
-  const r = createRedactor(['literal-secret-value']);
-  const cases = [
-    { a: 'plain', b: ['x', { c: 'Bearer abc' }] },
-    { a: 'sk-ant-abcdefgh', nested: { 'sk-live-key': 'v' } },
-    { arr: [{ b64_json: 'AAAA' }], note: 'line\nbreak' },
-    { ['k'.repeat(64)]: 1 },
-    null,
-    [1, true, 'x'],
-    'literal-secret-value',
-  ];
-  for (const value of cases) {
-    const text = JSON.stringify(value);
-    const expected = scrubJson(text, r.scrub, r.values);
-    assert.equal(scrubResponse(text, value, r.scrub, r.values), expected, text.slice(0, 40));
-    const parsed = scrubParsed(value, r.scrub);
-    assert.equal(parsed.changed ? JSON.stringify(parsed.safe) : text, expected, text.slice(0, 40));
-  }
+// Intent of the next two, from the owner's approved fix of 2026-12-23: successful replies reach apps
+// unchanged, except that the router's own configured passwords and keys are removed.
+test('a reply loses configured values from every string and key, and nothing else', () => {
+  const { values } = createRedactor([PASSWORD]);
+  const body = { a: `x ${PASSWORD}`, b: ['Bearer abc', { c: 'sk-ant-abcdefgh', n: 1.5, t: true, z: null }], [`k${PASSWORD}`]: 'Ab3_-'.repeat(12) };
+  const expected = { a: 'x [redacted]', b: ['Bearer abc', { c: 'sk-ant-abcdefgh', n: 1.5, t: true, z: null }], 'k[redacted]': 'Ab3_-'.repeat(12) };
+  assert.deepEqual(scrubParsed(body, values), { safe: expected, changed: true });
+  assert.equal(scrubReply(JSON.stringify(body), body, values), JSON.stringify(expected));
+  assert.equal(scrubReply(`upstream glitch ${PASSWORD} {`, undefined, values), 'upstream glitch [redacted] {', 'a body that is not JSON');
 });
 
 test('long strings use the byte scan without changing what is redacted', () => {
@@ -60,12 +52,12 @@ test('long strings use the byte scan without changing what is redacted', () => {
   assert.equal(scrub(token), `${filler} [redacted]`);
 });
 
-test('JSON scrubbing skips parsing when no secret can be present, and still decodes escapes', () => {
-  const r = createRedactor([PASSWORD]);
-  assert.equal(scrubJson('{"a":"hello","n":1}', r.scrub, r.values), '{"a":"hello","n":1}');
-  assert.equal(scrubJson('{"a":"line\\nbreak"}', r.scrub, r.values), '{"a":"line\\nbreak"}');
-  assert.equal(scrubJson('{"a":"\\u0073k-ant-api03-zzzzzzzzzzzz"}', r.scrub, r.values), '{"a":"[redacted]"}');
-  assert.equal(scrubJson(`{"a":"${PASSWORD}"}`, r.scrub, r.values), '{"a":"[redacted]"}');
+test('a reply without a configured value keeps its bytes, and an escape cannot hide one', () => {
+  const { values } = createRedactor([PASSWORD]);
+  /** @param {string} text */
+  const reply = (text) => scrubReply(text, JSON.parse(text), values);
+  for (const text of ['{ "a": "hello", "n": 1.0 }', '{"a":"line\\nbreak \\u00e9"}', '{"a":"sk-ant-api03-zzzzzzzzzzzz"}']) assert.equal(reply(text), text);
+  assert.equal(reply(`{"a":"\\u0070${PASSWORD.slice(1)}"}`), '{"a":"[redacted]"}');
 });
 
 test('the byte scan never misses a delimited secret in long mixed text', () => {
