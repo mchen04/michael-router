@@ -223,7 +223,8 @@ the fake providers and real dev-server processes:
     OpenAI refuse its own reasoning items.
   - In a stream, an event waits while its text ends in what may be the start of a configured value,
     so a value split across events is still replaced. Comments never wait. When the reply moves on
-    from text or thinking, such as to a tool call, up to the first quarter of a value may be sent.
+    from any field except tool arguments, such as from text to a tool call, up to the first quarter
+    of a value may be sent.
   - Not covered in replies: a value cut short because the reply ended inside it, a value split
     between separate content parts or `logprobs` tokens, and a value the model encodes or spells
     out. The router itself puts no configured value in a prompt; the provider's key goes upstream

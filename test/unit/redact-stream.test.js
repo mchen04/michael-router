@@ -65,6 +65,15 @@ test('a sentence that ends like the start of a key or database URL does not hold
   }
 });
 
+test('a Gemini thought signature that ends like the start of a key does not hold back the tool call after it', () => {
+  /** @param {number} index @param {string} thought_signature */
+  const signedCall = (index, thought_signature) =>
+    event({ tool_calls: [{ index, id: `call_${index}`, type: 'function', function: { name: 'save_link', arguments: '{"q":1}' }, extra_content: { google: { thought_signature } } }] });
+  const s = scrubber();
+  assert.equal(s.push(signedCall(0, 'CpQBAdHtim9s')), '');
+  assert.equal(s.push(signedCall(1, 'CpQBAdHtim9x')), signedCall(0, 'CpQBAdHtim9s') + signedCall(1, 'CpQBAdHtim9x'));
+});
+
 test('most of a key is not sent when a tool call comes between its pieces', () => {
   const s = scrubber();
   const sent = s.push(text(`key ${KEY.slice(0, -1)}`)) + s.push(toolArgs(0, '{}')) + s.push(text(`${KEY.slice(-1)} end`)) + s.end();

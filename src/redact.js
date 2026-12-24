@@ -197,7 +197,7 @@ const isJoined = (path) => {
  * a configured value; it is then sent with its own bytes, or without the value. Events keep their
  * order, and comments (keep-alives) never wait.
  *
- * When a choice moves on to another field (thinking to text, text to a tool call), a possible
+ * When a choice moves on to another field (thinking to text, one tool call to the next), a possible
  * start is sent unless it shows more than a quarter of a value, so that a thought ending in "s"
  * (`sk-…`) or "post" (`postgres://…`) cannot hold back the rest of the reply. The scrubber
  * remembers it: if the field resumes and completes the value, the rest of the value is removed.
@@ -329,7 +329,7 @@ export function createStreamScrubber(values) {
       choices.forEach((/** @type {any} */ choice, /** @type {number} */ i) => {
         const prefix = `/choices/${Number.isInteger(choice?.index) ? choice.index : i}/`;
         for (const [path, field] of fields) {
-          if (!path.startsWith(prefix) || path.includes('/tool_calls/') || extended.has(field)) continue;
+          if (!path.startsWith(prefix) || path.endsWith('/function/arguments') || extended.has(field)) continue;
           if (!overAQuarter.some((start) => field.tail.includes(start))) release(field);
         }
       });
