@@ -65,7 +65,17 @@ unparseable shares the `unknown` bucket. Raw IPs never appear in store keys; the
 (`203.0.113.7` or `2001:db8:1:2::/64`) is stored only inside auth events.
 
 The client IP comes from the TCP socket, or — only when `TRUST_PROXY_HEADERS=1` or on Vercel
-(`VERCEL` set) — from `x-vercel-forwarded-for`, then `x-real-ip`. `X-Forwarded-For` is never read.
+(`VERCEL` set) — from `x-vercel-forwarded-for`, then `x-real-ip`. On the Cloudflare Worker it is
+`cf-connecting-ip`, which Cloudflare sets to the address that connected to it.
+
+For a request that Vercel forwarded to the Worker, that is Vercel's address, shared by many
+callers. So Vercel adds `ROUTER_FORWARD_SECRET` to each request it forwards
+(`x-router-forward-secret`, the route in `vercel.json`), and only when that value matches does the
+router take the client IP from the first `X-Forwarded-For` entry. Vercel replaces what the caller
+sent in that header and Cloudflare only appends to it. A direct caller can send both headers but
+not the secret, so its wrong passwords count against its own address whatever it claims. The two
+values are compared as SHA-256 digests with `timingSafeEqual`. The secret is scrubbed from every
+output and never sent to a provider. Without it, forwarded requests share Vercel's address.
 
 ### 3.2 Algorithm
 
@@ -129,7 +139,7 @@ request got a 429, and that the correct password is then refused with `source_bl
   evaluated (tests prove it with a verifier spy and with a wrong password that yields 503, not 401).
 - **Misconfiguration** — a missing or malformed `ROUTER_PASSWORD_HASH` / `ROUTER_PASSWORD` (or
   both set, or a password shorter than 12 characters), `ROUTER_SECRET` (< 32 bytes), store
-  variables, limiter tunables, provider env keys or base-URL overrides — makes every protected
+  variables, a set `ROUTER_FORWARD_SECRET` (< 32 bytes), limiter tunables, provider env keys or base-URL overrides — makes every protected
   route fail closed. Missing credentials return 401; configuration details require a verified password and working limiter. The static
   landing page keeps working.
 - `ROUTER_STORE=memory` is refused when `VERCEL` is set or `NODE_ENV=production`. There is no
@@ -277,6 +287,9 @@ the fake providers and real dev-server processes:
   / `x-real-ip` and not forwarding client-supplied values (documented platform behavior). If the
   router were deployed behind another proxy with `TRUST_PROXY_HEADERS=1`, a client could choose
   its own source id. Requests without either header share the `unknown` bucket.
+- **Forwarding secret**: whoever holds `ROUTER_FORWARD_SECRET` can choose the source id of requests
+  sent straight to the Worker, and so guess without being slowed down or block another address. It
+  opens no route: the password is still checked. Replace it as in `DEPLOY.md` W.5.
 - **Per-instance verified-credential cache**: a warm instance skips scrypt for a password it
   already verified, and remembers whether it verified as the user or the admin password (so an
   admin request is not re-verified against the user hash every time). A credential that verifies
