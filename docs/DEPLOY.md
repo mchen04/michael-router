@@ -1,8 +1,10 @@
 # Michael Router — deployment runbook
 
-This runbook is for whoever deploys Michael Router to Vercel. Follow the steps in order; each one
-ends with a check. The interfaces are specified in `DESIGN.md`, and the security reasoning behind
-the tooling is in `SECURITY.md` §9.
+This runbook is for whoever deploys Michael Router. **The live API runs on a Cloudflare Worker,
+and Vercel forwards to it**: to update, roll back or check a running router, start at
+[Live setup](#live-setup). The numbered steps set up the database and the Vercel project; follow
+them in order, each one ends with a check. The interfaces are specified in `DESIGN.md`, and the
+security reasoning behind the tooling is in `SECURITY.md` §9.
 
 Rules for the whole run:
 
@@ -15,6 +17,119 @@ Rules for the whole run:
   account owner has decided on them. Stop if a step asks for payment details.
 - Raw outputs you keep go under the gitignored `evidence/` directory, and only in redacted
   form (the scripts and the CLI never print secrets).
+
+## Live setup
+
+| Part | Serves | Built from | Updated by |
+|------|--------|------------|------------|
+| Cloudflare Worker `michael-router`, `https://michael-router.michaelluochen1.workers.dev` | `/v1/*`, `/control/*` and its own copy of the pages in `public/` | `wrangler.jsonc`, `src/`, `public/` | W.1, by hand |
+| Vercel project | its own copy of `public/`; forwards `/v1/*` and `/control/*` to the Worker (the rewrites in `vercel.json`) | `vercel.json`, `public/` (`api/router.js` is uploaded, but no rewrite points at it) | step 5.2, by hand |
+
+**Merging deploys nothing.** A change to `src/` reaches the API only through W.1. A change to
+`public/` needs W.1 and step 5.2, or the two addresses show different pages. A change to
+`vercel.json` needs step 5.2.
+
+The Worker has its own secrets (W.4). The variables that steps 3.2 and 4 set in Vercel do not
+reach it.
+
+The Worker takes the client address from `cf-connecting-ip`, so for a request forwarded by Vercel
+it sees Vercel's address, not the caller's. Wrong passwords sent through the Vercel address
+therefore count against an address that other callers can share.
+
+### W.1 Deploy the Worker
+
+You need Node.js 24 and access to the Cloudflare account that holds the Worker. Wrangler is not a
+dependency of this repository; `npx wrangler@4` downloads it. Sign in with
+`npx wrangler@4 login` (add `--device` if the browser is on another computer), or set
+`CLOUDFLARE_API_TOKEN` from its secret store to a token that may edit this account's Workers.
+
+If the commit adds a database migration, apply it first (step 3.1). Deploy from a clean clone at
+the reviewed commit:
+
+```sh
+git clone <repository> michael-router-deploy && cd michael-router-deploy
+git checkout --detach <reviewed commit>
+git status --short                  # must print nothing
+npm ci
+npx wrangler@4 whoami               # the account that holds michael-router
+npx wrangler@4 deployments list     # note the version at 100%: it is your rollback target
+npx wrangler@4 deploy --dry-run     # builds, uploads nothing
+npx wrangler@4 deploy --keep-vars --message "$(git rev-parse HEAD)"
+```
+
+`--keep-vars` keeps plain variables set in the Cloudflare dashboard, which a deploy otherwise
+removes. A deploy never deletes secrets. `--message` records the commit on the version, because the
+router itself cannot report it here (W.2). Run W.2, then `npx wrangler@4 logout` if you signed in
+for this deploy only.
+
+### W.2 Check the Worker
+
+Without any credential (no model calls, no sign-in), from the clean clone:
+
+```sh
+H=https://michael-router.michaelluochen1.workers.dev
+# Both print 401 with "code":"missing_credentials".
+for p in /v1/models /control/health; do curl -s -w ' %{http_code}\n' "$H$p"; done
+# Every line prints "same".
+for f in index.html llms.txt AGENTS.md docs/api.html docs/providers.html; do
+  p=$f; [ "$f" = index.html ] && p=
+  curl -sL "$H/$p" | cmp -s - "public/$f" && echo "same $f" || echo "DIFFERENT $f"
+done
+```
+
+With the Cloudflare sign-in:
+
+```sh
+npx wrangler@4 deployments list     # the new version id at 100%
+npx wrangler@4 versions list        # its message is the commit you deployed
+npx wrangler@4 secret list          # names only
+```
+
+The matching pages show that the upload arrived, not that the API works: the 401 is answered
+before any database call. The proof for the API is the authenticated health check of step 6, run
+against the Worker address:
+
+```sh
+<admin password source> | mrouter login --url https://michael-router.michaelluochen1.workers.dev
+mrouter health --json               # "store": {"kind": "postgres", …, "schema_version": 2}
+mrouter logout                      # unless this machine is one of your clients (step 6)
+```
+
+It reports `commit` and `region` as `null` on the Worker, because both come from Vercel's
+variables. For more than health, run the rest of steps 6 and 7 against the same address; their chat
+requests spend tokens. To check the forwarding, send the first loop above to the Vercel address:
+the answers are the same 401s. `npx wrangler@4 tail` streams the Worker's live logs.
+
+### W.3 Roll back the Worker
+
+```sh
+npx wrangler@4 deployments list
+npx wrangler@4 rollback <previous version id> --message "<reason>"
+```
+
+This sends all traffic back to that version, code and pages together. Then check with W.2; the page
+comparison needs the clone at the older commit.
+
+- The database is not rolled back. Migrations only add to it (step 3.1.1 covers removing one).
+- A version includes its secrets. If one changed since that version, Wrangler lists it and asks
+  you to confirm: continuing brings back the old value, so set the current one again (W.4).
+- Cloudflare keeps only recent versions. If the one you need is gone, deploy its commit with W.1.
+- Vercel is separate. If you also ran step 5.2, deploy the previous commit there the same way.
+
+### W.4 Worker secrets
+
+`npx wrangler@4 secret list` shows which names are set. The names and rules are those of the table
+in step 4, and the database URL is the pooled one (step 3.2). Change one by piping it from its
+source:
+
+```sh
+<source> | npx wrangler@4 secret put <NAME>
+```
+
+This deploys at once, with no W.1 needed. Do not replace `ROUTER_SECRET`: stored key overrides
+could no longer be decrypted. `ROUTER_PASSWORD_HASH` and `ROUTER_ADMIN_PASSWORD_HASH` take a hash,
+not the password: write it to a file as at the end of step 4.2, redirect the file into
+`npx wrangler@4 secret put <NAME>`, then delete the file.
 
 ## 1. Prerequisites
 
@@ -169,6 +284,8 @@ Check: `vercel env ls production` lists `DATABASE_URL_POOLED`.
 
 ## 4. Secrets
 
+These steps set the Vercel project's variables. For the live API, use W.4.
+
 | Variable | Source | Notes |
 |----------|--------|-------|
 | `ROUTER_PASSWORD_HASH` | `stdin` with `"transform": "scrypt-hash"` | Preferred. The script hashes the password with the server's own function and uploads only the hash. |
@@ -307,12 +424,15 @@ Check: `vercel env ls production` lists no `KV_*`, `UPSTASH_*` or `PG*` variable
 ### 5.1 Function region
 
 `vercel.json` pins the function to `cle1` (`"regions": ["cle1"]`, AWS us-east-2), next to a
-database in AWS us-east-2. Every protected request waits for at least one store round trip, so
-the function belongs in the database's region. If your database is elsewhere, change `regions`
-to the Vercel region nearest to it in the reviewed commit before deploying. Check after the
-deploy: `mrouter health` reports that region.
+database in AWS us-east-2. This matters only when the Vercel function serves the API; the Worker
+is placed by Cloudflare (`placement` in `wrangler.jsonc`). Every protected request waits for at
+least one store round trip, so the function belongs in the database's region. If your database is
+elsewhere, change `regions` to the Vercel region nearest to it in the reviewed commit before
+deploying. `mrouter health` reports that region only when the Vercel function answers it.
 
 ### 5.2 Pinned deploy
+
+This updates the Vercel pages and forwarding, not the live API (W.1).
 
 Deploy from a clean clone at the reviewed commit, not from a working checkout, and pin the
 project as in step 4:
@@ -339,6 +459,9 @@ Note the production URL. Environment variable changes take effect only with a ne
 so redeploy after changing any of them.
 
 ## 6. Verify
+
+For the live setup, `<host>` in steps 6 to 8 is the Worker address. The `commit` and `region`
+fields are filled only by the Vercel function.
 
 ```sh
 <password source> | mrouter login --url https://<host>
@@ -421,7 +544,8 @@ not use; IPv6 sources are tracked per /64).
 
 From that source, send `AUTH_MAX_FAILURES` (default 8) wrong passwords, waiting out the backoff
 between attempts (it doubles from 250 ms; 10 s between attempts is enough at the defaults). A
-wrong password is not a secret:
+wrong password is not a secret. Use the Worker address, not the Vercel one (see
+[Live setup](#live-setup)):
 
 ```sh
 for i in 1 2 3 4 5 6 7 8; do
@@ -434,14 +558,15 @@ curl -s -H "Authorization: Bearer wrong-guess-9" https://<host>/control/health
 Expect 401 `invalid_credentials` for the eight attempts (with `Retry-After` from the second),
 429 `auth_backoff` for any attempt sent before its wait ended, and then 429 `source_blocked`.
 From the same source the correct password is now refused too (`mrouter health` exits 3 with
-`source_blocked`). From a different source, `mrouter health` still works and
+`source_blocked`; the Worker can accept a password it verified moments ago for up to 15 s more).
+From a different source, `mrouter health` still works and
 `mrouter errors --kind auth` lists the failed attempts. Repeated blocks double, up to 24 hours.
 
 ## 9. Record the result
 
 Note for the account owner: the production URL, the deployed commit (`git rev-parse HEAD`;
-`/control/health` reports it as `commit`), the final migration plan (step 3.1), the variable
-names present in Vercel (the copy script's final lines), the evidence paths, and anything skipped
+for the Worker also its version id from W.2), the final migration plan (step 3.1), the variable
+names present on the Worker or in Vercel, the evidence paths, and anything skipped
 with the reason. Never values.
 
 ## Before the repository is published
