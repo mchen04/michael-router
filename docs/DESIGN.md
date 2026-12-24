@@ -32,10 +32,11 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
   JSDoc types, three runtime dependencies: `@vercel/functions` (`waitUntil`, `attachDatabasePool`),
   `pg` (node-postgres) and `@neondatabase/serverless` (the Worker's queries to Neon over HTTP).
 - API traffic is served by a Cloudflare Worker (`src/worker.js`, `wrangler.jsonc`): the
-  `vercel.json` rewrites forward `/v1/:path*` and `/control/:path*` to
-  `https://michael-router.michaelluochen1.workers.dev` under the same paths. The Vercel function
+  `vercel.json` route forwards `/v1/*` and `/control/*` to
+  `https://michael-router.michaelluochen1.workers.dev` under the same paths and adds
+  `ROUTER_FORWARD_SECRET` (§4) to them as `x-router-forward-secret`. The Vercel function
   `api/router.js` is still deployed with `supportsCancellation: true` and `maxDuration: 300`, but
-  no rewrite points at it. Its handler uses the `__route` query parameter when the pathname is
+  no route points at it. Its handler uses the `__route` query parameter when the pathname is
   `/api/router`, else the pathname (Worker and dev server).
   Static landing page lives in `public/` (`"framework": null`, `outputDirectory: "public"`).
 - Function region: `"regions": ["cle1"]` in `vercel.json`, next to the database (AWS us-east-2):
@@ -120,7 +121,7 @@ src/handler.js           route table + top-level error boundary
 src/config.js            env parsing (frozen), defaults, provider table
 src/http.js              JSON responses, the OpenAI-style error envelope, bounded body reads
 src/version.js           version (package.json) and short commit (VERCEL_GIT_COMMIT_SHA)
-src/source.js            client source id (trusted IP header on Vercel; IPv6 -> /64)
+src/source.js            client source id (caller's IP behind Vercel; IPv6 -> /64)
 src/auth.js              password hash verify (scrypt) + per-instance verified cache
 src/limiter.js           wrong-password slowdown / block, shared via the store
 src/store/contract.js    store interface: method list, limiter lifetimes, input checks, StoreError
@@ -178,7 +179,8 @@ gitignored `evidence/` directory or outside the repository; only summaries are c
 | `DATABASE_URL_POOLED` (preferred) or `DATABASE_URL` | yes, unless `ROUTER_STORE=memory` | PostgreSQL URL of the store (Neon: the `-pooler` endpoint for `DATABASE_URL_POOLED`). In production the URL must name its host, user and password, and `sslmode` must be `require`, `verify-ca` or `verify-full`; `channel_binding` may be `require`, `prefer` or `disable`; any other `ssl*` parameter or `uselibpqcompat` is refused (pg would let it override the TLS settings). A refused URL is reported as its variable's name; neither set → `DATABASE_URL_POOLED/DATABASE_URL`. Both values and the passwords in them are scrubbed from every output (§8). |
 | `ROUTER_STORE=memory` | dev/test only | Refused when `VERCEL` is set or `NODE_ENV=production`. |
 | `ANTHROPIC_BASE_URL` `GEMINI_BASE_URL` `OPENROUTER_BASE_URL` `OPENAI_BASE_URL` `MORPH_BASE_URL` | no | Upstream origin overrides (tests/bench). |
-| `TRUST_PROXY_HEADERS` | no | Take the client IP from `x-vercel-forwarded-for`, then `x-real-ip` (Vercel overwrites both; client-supplied values are not forwarded). Implied true when `VERCEL=1`; tests set it to simulate many sources. Otherwise the socket address is used. |
+| `TRUST_PROXY_HEADERS` | no | Take the client IP from `x-vercel-forwarded-for`, then `x-real-ip` (Vercel overwrites both; client-supplied values are not forwarded). Implied true when `VERCEL=1`; tests set it to simulate many sources. Never set it on the Worker, where a direct caller can send both headers. Otherwise the address of the connection is used (`cf-connecting-ip` on the Worker). |
+| `ROUTER_FORWARD_SECRET` | no | ≥32 random bytes, base64/base64url/hex, the same value on the Worker and in Vercel. A request that carries it in `x-router-forward-secret` was forwarded by Vercel, so its client IP is the first `x-forwarded-for` entry. Unset, malformed, or for a request without the right value, that header is ignored and forwarded requests share Vercel's address. Set but malformed → also 503 `server_misconfigured`. |
 | `AUTH_MAX_FAILURES` (8) `AUTH_WINDOW_SECONDS` (3600) `AUTH_BLOCK_SECONDS` (3600) `AUTH_MAX_INFLIGHT` (32) `AUTH_BACKOFF_BASE_MS` (250) `AUTH_BACKOFF_MAX_MS` (30000) | no | Limiter tunables; defaults in parentheses. |
 
 Missing credentials return 401 regardless of configuration.
@@ -467,14 +469,14 @@ as zero.
   inside a stream, "The provider reported an error inside the stream."). It interpolates only
   numbers (a block duration, an HTTP status).
 - Never stored or logged anywhere: request bodies, prompts, completions, headers, the password,
-  the password hash, provider keys, `ROUTER_SECRET`, the database URLs and passwords, and no provider, client or
-  exception text at all: provider error messages can quote the prompt, so only the client that
-  sent the request receives them (scrubbed).
-- `src/redact.js` replaces configured provider keys, the passwords, the database URLs and the
-  passwords in them (as written and percent-decoded) and the presented bearer value with
-  `[redacted]`. In errors, log lines and usage labels it also replaces patterns (`sk-ant-…`,
-  `sk-or-…`, `AIza…`, `Bearer …`, long base64/hex tokens). Successful replies keep key-shaped text,
-  because links, ids and `encrypted_content` have that shape (`SECURITY.md` §5).
+  the password hash, provider keys, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`, the database URLs and
+  passwords, and no provider, client or exception text at all: provider error messages can quote
+  the prompt, so only the client that sent the request receives them (scrubbed).
+- `src/redact.js` replaces configured provider keys, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`, the
+  passwords, the database URLs and the passwords in them (as written and percent-decoded) and the
+  presented bearer value with `[redacted]`. In errors, log lines and usage labels it also replaces
+  patterns (`sk-ant-…`, `sk-or-…`, `AIza…`, `Bearer …`, long base64/hex tokens). Successful replies
+  keep key-shaped text, because links, ids and `encrypted_content` have that shape (`SECURITY.md` §5).
 - `createStreamScrubber` finds a configured value split across stream events. It joins the pieces
   of each delta field per choice and tool call, and holds an event back while the joined text ends
   in a possible start of a value. Whole events wait, not parts of their text, so an event with
@@ -616,7 +618,8 @@ horizontal scroll at 360 px.
 
 The repository is public. Nothing in it may identify a machine, a home directory, a host name or
 an operator workflow, and nothing in it or its history may contain a provider key, the access
-password, its hash, `ROUTER_SECRET`, a database URL with its password or a real prompt.
+password, its hash, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`, a database URL with its password or a
+real prompt.
 
 - Test fixtures use fake values whose shape does not match a real key (`sk-ant-fake-…`, never
   `sk-ant-api03-…` of real length), and generate password hashes at runtime. Database URLs in

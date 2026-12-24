@@ -6,14 +6,23 @@
   "regions": [
     "cle1"
   ],
-  "rewrites": [
+  "routes": [
     {
-      "source": "/v1/:path*",
-      "destination": "https://michael-router.michaelluochen1.workers.dev/v1/:path*"
-    },
-    {
-      "source": "/control/:path*",
-      "destination": "https://michael-router.michaelluochen1.workers.dev/control/:path*"
+      "src": "/((?:v1|control)(?:/.*)?)",
+      "dest": "https://michael-router.michaelluochen1.workers.dev/$1",
+      "transforms": [
+        {
+          "type": "request.headers",
+          "op": "set",
+          "target": {
+            "key": "x-router-forward-secret"
+          },
+          "args": "$ROUTER_FORWARD_SECRET",
+          "env": [
+            "ROUTER_FORWARD_SECRET"
+          ]
+        }
+      ]
     }
   ],
   "functions": {

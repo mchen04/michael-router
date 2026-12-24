@@ -23,7 +23,7 @@ Rules for the whole run:
 | Part | Serves | Built from | Updated by |
 |------|--------|------------|------------|
 | Cloudflare Worker `michael-router`, `https://michael-router.michaelluochen1.workers.dev` | `/v1/*`, `/control/*` and its own copy of the pages in `public/` | `wrangler.jsonc`, `src/`, `public/` | W.1, by hand |
-| Vercel project | its own copy of `public/`; forwards `/v1/*` and `/control/*` to the Worker (the rewrites in `vercel.json`) | `vercel.json`, `public/` (`api/router.js` is uploaded, but no rewrite points at it) | step 5.2, by hand |
+| Vercel project | its own copy of `public/`; forwards `/v1/*` and `/control/*` to the Worker (the route in `vercel.json`) | `vercel.json`, `public/` (`api/router.js` is uploaded, but no route points at it) | step 5.2, by hand |
 
 **Merging deploys nothing.** A change to `src/` reaches the API only through W.1. A change to
 `public/` needs W.1 and step 5.2, or the two addresses show different pages. A change to
@@ -32,9 +32,10 @@ Rules for the whole run:
 The Worker has its own secrets (W.4). The variables that steps 3.2 and 4 set in Vercel do not
 reach it.
 
-The Worker takes the client address from `cf-connecting-ip`, so for a request forwarded by Vercel
-it sees Vercel's address, not the caller's. Wrong passwords sent through the Vercel address
-therefore count against an address that other callers can share.
+The Worker counts wrong passwords per client address, which it takes from `cf-connecting-ip`. For
+a request forwarded by Vercel that is Vercel's address, which many callers share: until W.5 is
+done, one caller's wrong passwords can block the others. With W.5, Vercel adds a secret to each
+request it forwards, and the Worker counts those requests against the caller's own address.
 
 ### W.1 Deploy the Worker
 
@@ -131,15 +132,52 @@ could no longer be decrypted. `ROUTER_PASSWORD_HASH` and `ROUTER_ADMIN_PASSWORD_
 not the password: write it to a file as at the end of step 4.2, redirect the file into
 `npx wrangler@4 secret put <NAME>`, then delete the file.
 
+### W.5 Count wrong passwords per caller
+
+`ROUTER_FORWARD_SECRET` must hold the same value on the Worker and in Vercel. Do this once, after
+W.1 has deployed a version that knows the variable, and again to change the value (then add
+`--force` to `vercel env add`). Use the project ids of step 4.1:
+
+```sh
+F=$(mktemp)                         # readable only by you, outside the repository
+openssl rand -hex 32 | tr -d '\n' > "$F"
+npx wrangler@4 secret put ROUTER_FORWARD_SECRET < "$F"
+VERCEL_ORG_ID=<orgId> VERCEL_PROJECT_ID=<projectId> vercel env add ROUTER_FORWARD_SECRET production --sensitive < "$F"
+rm "$F"
+```
+
+Then run step 5.2: Vercel uses the value only from the next deployment on. The order does not
+matter for callers. While the values differ or one is missing, requests are answered as before and
+count against Vercel's address. A value shorter than 32 bytes on the Worker is different: every
+protected route answers 503 until it is replaced.
+
+Check it with one wrong password through each address. This counts two failures against your own
+address, of the `AUTH_MAX_FAILURES` (8) that block it:
+
+```sh
+curl -4 -s https://www.cloudflare.com/cdn-cgi/trace | grep '^ip='       # your address
+for u in https://<Vercel address> https://michael-router.michaelluochen1.workers.dev; do
+  curl -4 -s -o /dev/null -w '%{http_code}\n' -H 'Authorization: Bearer wrong-guess' \
+    -H 'X-Forwarded-For: 192.0.2.1' "$u/control/health"                  # 401
+done
+mrouter errors --kind auth --limit 2
+```
+
+Both events must name your address. Another address on the older one means that the secret did not
+arrive: set it again on both sides and redeploy. `192.0.2.1` on either one means that a caller can
+choose the address: remove the secret from the Worker (`npx wrangler@4 secret delete
+ROUTER_FORWARD_SECRET`) and note it for the account owner.
+
 ## 1. Prerequisites
 
 - Node.js 24 and a checkout of the repository at the commit you are deploying
   (`git rev-parse HEAD`).
 - The `mrouter` CLI from that checkout, for step 6: `npm link` (or `npm install -g .`) puts it on
   your `PATH`, or run `node cli/mrouter.js …` without installing anything (`CLI.md`).
-- The Vercel CLI, logged in: `vercel whoami` prints the account or team you deploy to. Log in
-  with `vercel login`. The copy script does not pass `VERCEL_TOKEN` on to the CLI. It must list
-  `--sensitive` in `vercel env add --help`; older versions are refused (step 4.2).
+- The Vercel CLI 50.25.0 or later (`vercel --version`), logged in: `vercel whoami` prints the
+  account or team you deploy to. Log in with `vercel login`. Older versions refuse the `routes` in
+  `vercel.json` next to its `headers`. The copy script does not pass `VERCEL_TOKEN` on to the CLI,
+  and refuses one that does not list `--sensitive` in `vercel env add --help` (step 4.2).
 - A PostgreSQL database for the store (step 3): PostgreSQL 14 or later (Neon in production; the
   tests run on 18), a role that may create a schema in it, and its connection strings kept in a
   designated secret source as one dotenv document: `DATABASE_URL`, the direct endpoint (for
@@ -482,7 +520,7 @@ database: stop.
 
 That authenticated health check is the proof that the database works. A request without a
 password is not: the router answers it 401 `missing_credentials` before any store call.
-That 401 shows that the function is deployed and the rewrites reach it, but not that the
+That 401 shows that the function is deployed and requests reach it, but not that the
 database is reachable, the login works or the schema is migrated. A wrong password (401
 `invalid_credentials`) does reach the store (a store failure answers 503 first), but it counts a
 failure for your source address, so do not use it as a check.
@@ -579,8 +617,9 @@ npm run scan                                                     # pattern rules
 ```
 
 The literal run is required before anything is pushed to a public remote. The values are the
-provider keys, the password, `ROUTER_SECRET` if it is known, and the database URLs and their
-passwords. Whoever holds the values pipes them in from their permitted sources (for example
+provider keys, the password, `ROUTER_SECRET` and `ROUTER_FORWARD_SECRET` if they are known, and the
+database URLs and their passwords. Whoever holds the values pipes them in from their permitted
+sources (for example
 `{ security find-generic-password -s <service> -a <account> -w; op read '<ref>'; } | node scripts/scan-secrets.mjs --literals-stdin`).
 The scan prints only locations and rule names, never matched text, and exits 0 when clean,
 1 with findings, 2 on a usage or git error.

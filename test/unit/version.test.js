@@ -23,10 +23,13 @@ test('package.json and vercel.json match DESIGN §2/§11', () => {
   assert.equal(vercel.outputDirectory, 'public');
   assert.equal(vercel.buildCommand, '');
   assert.deepEqual(vercel.regions, ['cle1'], 'the function runs next to the database (DEPLOY.md step 5.1)');
-  assert.deepEqual(vercel.rewrites, [
-    { source: '/v1/:path*', destination: 'https://michael-router.michaelluochen1.workers.dev/v1/:path*' },
-    { source: '/control/:path*', destination: 'https://michael-router.michaelluochen1.workers.dev/control/:path*' },
-  ]);
+  const [route] = vercel.routes;
+  const forwarded = (/** @type {string} */ path) => new RegExp(`^${route.src}$`).exec(path)?.[1] ?? null;
+  assert.equal(route.dest, 'https://michael-router.michaelluochen1.workers.dev/$1');
+  assert.equal(forwarded('/v1/chat/completions'), 'v1/chat/completions');
+  assert.equal(forwarded('/control/keys/openai'), 'control/keys/openai');
+  assert.equal(forwarded('/v1'), 'v1');
+  for (const path of ['/', '/v10/models', '/docs/v1/', '/controls', '/llms.txt']) assert.equal(forwarded(path), null, path);
   assert.deepEqual(vercel.functions['api/router.js'], { maxDuration: 300, supportsCancellation: true });
 });
 

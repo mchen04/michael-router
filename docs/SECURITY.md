@@ -25,7 +25,8 @@ Adversaries considered:
 | Browser-based attacker | tricks the owner's browser into sending requests | no CORS headers; the credential is a bearer header a browser never attaches automatically; strict CSP and `frame-ancestors 'none'` on the static page |
 
 Out of scope: compromise of the Vercel account or its environment variables (they contain the
-password hash or password, `ROUTER_SECRET`, the env provider keys and the database URL),
+password hash or password, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`, the env provider keys and the
+database URL),
 compromise of the database provider's account, compromise of the owner's
 machine or of the CLI credentials file, and the upstream providers themselves.
 
@@ -65,7 +66,18 @@ unparseable shares the `unknown` bucket. Raw IPs never appear in store keys; the
 (`203.0.113.7` or `2001:db8:1:2::/64`) is stored only inside auth events.
 
 The client IP comes from the TCP socket, or — only when `TRUST_PROXY_HEADERS=1` or on Vercel
-(`VERCEL` set) — from `x-vercel-forwarded-for`, then `x-real-ip`. `X-Forwarded-For` is never read.
+(`VERCEL` set) — from `x-vercel-forwarded-for`, then `x-real-ip`. On the Cloudflare Worker it is
+`cf-connecting-ip`, which Cloudflare sets to the address that connected to it.
+
+For a request that Vercel forwarded to the Worker, that is Vercel's address, shared by many
+callers. So Vercel adds `ROUTER_FORWARD_SECRET` to each request it forwards
+(`x-router-forward-secret`, the route in `vercel.json`), and only when that value matches does the
+router take the client IP from the first `X-Forwarded-For` entry. Vercel replaces what the caller
+sent in that header and Cloudflare only appends to it. A direct caller can send both headers but
+not the secret, so its wrong passwords count against its own address whatever it claims. The two
+values are compared as SHA-256 digests with `timingSafeEqual`. The secret is scrubbed from every
+output and never sent to a provider. An unset or malformed value matches nothing: forwarded
+requests then share Vercel's address.
 
 ### 3.2 Algorithm
 
@@ -129,7 +141,8 @@ request got a 429, and that the correct password is then refused with `source_bl
   evaluated (tests prove it with a verifier spy and with a wrong password that yields 503, not 401).
 - **Misconfiguration** — a missing or malformed `ROUTER_PASSWORD_HASH` / `ROUTER_PASSWORD` (or
   both set, or a password shorter than 12 characters), `ROUTER_SECRET` (< 32 bytes), store
-  variables, limiter tunables, provider env keys or base-URL overrides — makes every protected
+  variables, or a malformed `ROUTER_FORWARD_SECRET` (< 32 bytes), limiter tunable, provider env
+  key or base-URL override — makes every protected
   route fail closed. Missing credentials return 401; configuration details require a verified password and working limiter. The static
   landing page keeps working.
 - `ROUTER_STORE=memory` is refused when `VERCEL` is set or `NODE_ENV=production`. There is no
@@ -169,8 +182,8 @@ model names, timings, request ids, failed-login source addresses) and gateway-au
 text. They never hold text from a request, a provider or an exception: no request bodies,
 prompts, completions or request headers, no provider error messages (they can quote the prompt),
 no exception messages. No response, log line, event or store value contains the password
-(correct or guessed), the password hash, a provider key, `ROUTER_SECRET`, a database URL or its
-password. The
+(correct or guessed), the password hash, a provider key, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`,
+a database URL or its password. The
 only place request or provider text appears is the response to the request that sent it: a
 gateway or provider error message, scrubbed of secrets, goes back to that client.
 
@@ -213,9 +226,9 @@ the fake providers and real dev-server processes:
   | Error messages (also inside a stream or a 200 reply), upstream codes, content type, log lines, usage labels | replaced | replaced |
   | Successful replies of `/v1/chat/completions`, `/v1/responses`, `/v1/images/generations` and the decision route, whole and streamed | replaced | **kept** |
 
-  - Configured values: provider keys from env and store, `ROUTER_SECRET`, the database URLs and the
-    passwords in them, password hash or `ROUTER_PASSWORD`, their admin counterparts and the
-    presented bearer value. Each is found as written and as JSON text escapes it.
+  - Configured values: provider keys from env and store, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`,
+    the database URLs and the passwords in them, password hash or `ROUTER_PASSWORD`, their admin
+    counterparts and the presented bearer value. Each is found as written and as JSON text escapes it.
   - Patterns: `sk-ant-…`, `sk-or-…`, `AIza…`, `Bearer …`, hex runs ≥ 32 and base64/base64url
     runs ≥ 40 that mix digits with upper- and lower-case letters.
   - Replies keep key-shaped text because long links, ids and sealed provider data
@@ -277,6 +290,9 @@ the fake providers and real dev-server processes:
   / `x-real-ip` and not forwarding client-supplied values (documented platform behavior). If the
   router were deployed behind another proxy with `TRUST_PROXY_HEADERS=1`, a client could choose
   its own source id. Requests without either header share the `unknown` bucket.
+- **Forwarding secret**: whoever holds `ROUTER_FORWARD_SECRET` can choose the source id of requests
+  sent straight to the Worker, and so guess without being slowed down or block another address. It
+  opens no route: the password is still checked. Replace it as in `DEPLOY.md` W.5.
 - **Per-instance verified-credential cache**: a warm instance skips scrypt for a password it
   already verified, and remembers whether it verified as the user or the admin password (so an
   admin request is not re-verified against the user hash every time). A credential that verifies
@@ -467,7 +483,8 @@ not with its secrets. It holds: source ids (keyed HMACs of client addresses) wit
 counts and end times; auth events with the display form of the failed-login source address,
 for the newest 200 events only; the provider key records as AES-256-GCM ciphertext; daily usage
 counts per provider and model; provider cooldown expiries and safe reason labels; and the applied migration versions. It never holds the password,
-its hash, `ROUTER_SECRET`, a provider key in plaintext, a prompt or a completion. Whoever can
+its hash, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`, a provider key in plaintext, a prompt or a
+completion. Whoever can
 read the database learns usage, event metadata and failed-login addresses; whoever can write it
 can reset the limiter, delete or corrupt key overrides (a corrupt record makes that provider
 not configured, never a fallback) and change usage figures, but cannot decrypt keys or log in.

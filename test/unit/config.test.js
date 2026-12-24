@@ -157,6 +157,25 @@ test('proxy-header trust, region and commit', async () => {
   assert.equal(loadConfig(env).commit, null);
 });
 
+// Intent: wrong passwords sent through the Vercel address count against the real caller, on the
+// proof of a secret nobody can guess or read back from the router.
+test('ROUTER_FORWARD_SECRET is optional, at least 32 bytes, and scrubbed', async () => {
+  const env = await baseEnv();
+  const secret = Buffer.alloc(32, 9).toString('hex');
+  assert.equal(loadConfig(env).forwardSecret, null);
+  assert.deepEqual(loadConfig(env).problems, []);
+  const config = loadConfig({ ...env, ROUTER_FORWARD_SECRET: `${secret}\n` });
+  assert.equal(config.forwardSecret, secret);
+  assert.deepEqual(config.problems, []);
+  assert.ok(config.secrets.includes(secret));
+  for (const bad of ['$ROUTER_FORWARD_SECRET', 'short', secret.slice(0, 40)]) {
+    const refused = loadConfig({ ...env, ROUTER_FORWARD_SECRET: bad });
+    assert.deepEqual(refused.problems, ['ROUTER_FORWARD_SECRET'], bad);
+    assert.equal(refused.forwardSecret, null, 'a value somebody could guess proves nothing');
+    assert.ok(refused.secrets.includes(bad));
+  }
+});
+
 test('OpenAI and all fallback environment keys are validated and scrubbed', async () => {
   const env = await baseEnv();
   const keys = ['ANTHROPIC_API_KEY_2', 'GEMINI_API_KEY_2', 'OPENROUTER_API_KEY_2', 'OPENAI_API_KEY', 'OPENAI_API_KEY_2'];

@@ -1,6 +1,6 @@
 // Client source id: HMAC(source-key, normalized IP) truncated to 16 bytes hex.
 // IPv4 uses the full address, IPv6 its /64 prefix; anything unparseable shares the `unknown` bucket.
-import { createHmac } from 'node:crypto';
+import { createHash, createHmac, timingSafeEqual } from 'node:crypto';
 import { isIPv4, isIPv6 } from 'node:net';
 
 const UNKNOWN = Object.freeze({ key: 'unknown', display: 'unknown' });
@@ -18,6 +18,29 @@ export function clientAddress(request, trustProxyHeaders, remoteAddress) {
     if (first) return first;
   }
   return null;
+}
+
+/** Vercel adds this header to every request it forwards (the route in vercel.json). */
+const FORWARD_SECRET_HEADER = 'x-router-forward-secret';
+
+/** @param {string} a @param {string} b */
+function sameSecret(a, b) {
+  const digest = (/** @type {string} */ value) => createHash('sha256').update(value).digest();
+  return timingSafeEqual(digest(a), digest(b));
+}
+
+/**
+ * The caller's address, for a request that proves Vercel forwarded it. Anyone can send
+ * `x-forwarded-for` straight to the Worker, so without the secret it is ignored. Vercel replaces
+ * what the caller sent in it, and Cloudflare only appends, so the first entry is Vercel's.
+ * @param {Request} request
+ * @param {string | null | undefined} forwardSecret
+ * @returns {string | null}
+ */
+function forwardedAddress(request, forwardSecret) {
+  const presented = request.headers.get(FORWARD_SECRET_HEADER);
+  if (!forwardSecret || !presented || !sameSecret(presented, forwardSecret)) return null;
+  return request.headers.get('x-forwarded-for')?.split(',')[0].trim() || null;
 }
 
 /** @param {string} addr @returns {number[] | null} eight 16-bit groups */
@@ -82,11 +105,12 @@ export function sourceId(sourceKey, normalizedKey) {
 
 /**
  * @param {Request} request
- * @param {{trustProxyHeaders: boolean, sourceKey: Buffer}} config
+ * @param {{trustProxyHeaders: boolean, sourceKey: Buffer, forwardSecret?: string | null}} config
  * @param {string | undefined} remoteAddress
  * @returns {{id: string, display: string}}
  */
 export function resolveSource(request, config, remoteAddress) {
-  const { key, display } = normalizeAddress(clientAddress(request, config.trustProxyHeaders, remoteAddress));
+  const address = forwardedAddress(request, config.forwardSecret) ?? clientAddress(request, config.trustProxyHeaders, remoteAddress);
+  const { key, display } = normalizeAddress(address);
   return { id: sourceId(config.sourceKey, key), display };
 }
