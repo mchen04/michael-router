@@ -168,7 +168,7 @@ test('pool and TLS options: the handler hands its pool to attachDatabasePool; TL
     const o = /** @type {any} */ (built[0]).options;
     assert.deepEqual(
       { max: o.max, idle: o.idleTimeoutMillis, connect: o.connectionTimeoutMillis, app: o.application_name, ssl: o.ssl, binding: o.enableChannelBinding },
-      { max: 5, idle: 10_000, connect: 5000, app: 'michael-router', ssl: { rejectUnauthorized: true }, binding: true },
+      { max: 5, idle: 2000, connect: 5000, app: 'michael-router', ssl: { rejectUnauthorized: true }, binding: true },
     );
     assert.equal(new URL(o.connectionString).search, '', 'sslmode and channel_binding are not passed to pg');
     for (const startup of ['statement_timeout', 'options', 'lock_timeout']) assert.equal(o[startup], undefined, startup);

@@ -342,17 +342,17 @@ test('streaming Claude: translated chunks, [DONE]; usage chunk only with include
 
 test('streaming Gemini: include_usage injected upstream; the usage-only chunk is removed unless the client asked; CRLF upstream', async () => {
   const h = await harness();
-  const r = await chat(h, { model: 'gemini-2.5-flash-lite', stream: true, stream_options: { foo: 1 } });
+  const r = await chat(h, { model: 'gemini-3.5-flash-lite', stream: true, stream_options: { foo: 1 } });
   assert.deepEqual(fake.requests.at(-1)?.body.stream_options, { foo: 1, include_usage: true });
   const chunks = chunksOf(r.text);
   assert.ok(chunks.every((c) => c.choices.length > 0), 'no usage-only chunk');
   assert.equal(chunks.map((c) => c.choices[0].delta.content ?? '').join(''), FAKE_TEXT.gemini.join(''));
   assert.deepEqual(sse(r.text).at(-1), { data: '[DONE]' });
-  const asked = chunksOf((await chat(h, { model: 'gemini-2.5-flash-lite', stream: true, stream_options: { include_usage: true } })).text);
+  const asked = chunksOf((await chat(h, { model: 'gemini-3.5-flash-lite', stream: true, stream_options: { include_usage: true } })).text);
   assert.deepEqual([asked.at(-1).choices, asked.at(-1).usage.prompt_tokens], [[], 1200]);
   const rows = await usageRows(h);
-  const row = rows.byModel['gemini\tgemini-2.5-flash-lite'];
-  assert.deepEqual([row.requests, row.prompt_tokens, row.cost_estimated, row.cost_nusd], [2, 2400, 2, 2 * 222000], 'usage recorded even when stripped');
+  const row = rows.byModel['gemini\tgemini-3.5-flash-lite'];
+  assert.deepEqual([row.requests, row.prompt_tokens, row.cost_estimated, row.cost_nusd], [2, 2400, 2, 2 * 1056000], 'usage recorded even when stripped');
 });
 
 test('streaming OpenRouter: comments relayed, the final usage chunk kept, usage.cost -> exact', async () => {
@@ -408,7 +408,7 @@ test('usage and cost aggregates: estimated (cached tokens, cache writes), exact,
   await chat(h, { model: 'claude-haiku-5-5' });
   await chat(h, { model: 'claude-haiku-5-5', stream: true });
   await chat(h, { model: 'google/gemini-2.5-flash-lite:free' });
-  await chat(h, { model: 'gemini-2.5-flash-lite' });
+  await chat(h, { model: 'gemini-3.5-flash-lite' });
   await chat(h, { model: 'claude-sonnet-4-5' }); // routable, not in the price table
   await chat(h, { model: 'claude-fake-no-usage' });
   await chat(h, { model: 'vendor/fake-no-usage:free', stream: true });
@@ -420,14 +420,14 @@ test('usage and cost aggregates: estimated (cached tokens, cache writes), exact,
   );
   assert.equal(haiku.cost_usd, 0.00021);
   assert.deepEqual([u.byModel['openrouter\tgoogle/gemini-2.5-flash-lite:free'].cost_status, u.byModel['openrouter\tgoogle/gemini-2.5-flash-lite:free'].cost_nusd], ['exact', 1230000]);
-  assert.equal(u.byModel['gemini\tgemini-2.5-flash-lite'].cost_nusd, 222000);
+  assert.equal(u.byModel['gemini\tgemini-3.5-flash-lite'].cost_nusd, 1056000);
   const sonnet = u.byModel['claude\tclaude-sonnet-4-5'];
   assert.deepEqual([sonnet.prompt_tokens, sonnet.cost_nusd, sonnet.cost_unknown, sonnet.cost_status], [2500, 0, 1, 'unknown']);
   for (const id of ['claude\tclaude-fake-no-usage', 'openrouter\tvendor/fake-no-usage:free']) {
     assert.deepEqual([u.byModel[id].usage_missing, u.byModel[id].cost_unknown, u.byModel[id].errors], [1, 1, 0], id);
   }
   assert.equal(u.totals.cost_status, 'partial');
-  assert.equal(u.totals.cost_nusd, 2 * 105000 + 1230000 + 222000);
+  assert.equal(u.totals.cost_nusd, 2 * 105000 + 1230000 + 1056000);
 
   const later = await harness({}, { clock: fakeClock(Date.parse('2026-12-02T00:00:00Z')) });
   await chat(later, { model: 'gemini-4-argon' });
@@ -438,19 +438,19 @@ test('usage and cost aggregates: estimated (cached tokens, cache writes), exact,
 test('Gemini output tokens are max(completion_tokens, total_tokens - prompt_tokens); the hidden part counts as reasoning_tokens', async () => {
   const h = await harness();
   fake.setDefaults({ scenario: 'hidden-thoughts' }); // total_tokens includes 200 thinking tokens completion_tokens leaves out
-  await chat(h, { model: 'gemini-2.5-flash' });
-  await chat(h, { model: 'gemini-2.5-flash', stream: true });
+  await chat(h, { model: 'gemini-3.5-flash-lite' });
+  await chat(h, { model: 'gemini-3.5-flash-lite', stream: true });
   fake.setDefaults({ scenario: 'ok' }); // consistent totals: nothing is added
-  await chat(h, { model: 'gemini-2.5-flash-lite' });
+  await chat(h, { model: 'gemini-3-flash-preview' });
   const u = await usageRows(h);
-  const flash = u.byModel['gemini\tgemini-2.5-flash'];
+  const flash = u.byModel['gemini\tgemini-3.5-flash-lite'];
   assert.deepEqual(
     [flash.requests, flash.prompt_tokens, flash.cached_tokens, flash.completion_tokens, flash.reasoning_tokens, flash.cost_status],
     [2, 2400, 400, 1000, 400, 'estimated'],
   );
   // per request (USD per 1M tokens): 1000 uncached x 0.3 + 200 cached x 0.03 + 500 output x 2.5
   assert.equal(flash.cost_nusd, 2 * (300000 + 6000 + 1250000));
-  const lite = u.byModel['gemini\tgemini-2.5-flash-lite'];
+  const lite = u.byModel['gemini\tgemini-3-flash-preview'];
   assert.deepEqual([lite.completion_tokens, lite.reasoning_tokens], [300, 0]);
 });
 
@@ -498,7 +498,8 @@ test('GET /v1/models: only configured providers, OpenAI list shape, context_leng
   assert.equal(r.status, 200);
   assert.equal(r.json.object, 'list');
   assert.deepEqual([...new Set(r.json.data.map((/** @type {any} */ m) => m.owned_by))], ['gemini']);
-  assert.equal(r.json.data.find((/** @type {any} */ m) => m.id === 'gemini-2.5-flash').context_length, 1048576);
+  const unsized = r.json.data.find((/** @type {any} */ m) => m.id === 'gemini-3.5-flash-lite');
+  assert.deepEqual(unsized, { id: 'gemini-3.5-flash-lite', object: 'model', created: 0, owned_by: 'gemini' }, 'no context_length when the table has none');
   const all = await (await harness()).call('/v1/models', { headers: bearer() });
   assert.deepEqual([...new Set(all.json.data.map((/** @type {any} */ m) => m.owned_by))], ['claude', 'gemini', 'openrouter', 'router']);
   assert.deepEqual(all.json.data.find((/** @type {any} */ m) => m.id === 'claude-haiku-5-5'), {

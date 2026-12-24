@@ -327,7 +327,8 @@ VERCEL_ORG_ID=<orgId> VERCEL_PROJECT_ID=<projectId> vercel deploy --prod
 `.vercelignore` is an upload allowlist: it excludes everything at the top level and re-includes
 only `api/`, `src/`, `public/`, `package.json`, `package-lock.json` and `vercel.json`, the files
 the function and the static page need, without `src/store/migrate.js` (migrations run only from
-step 3.1). Inside those it excludes secret-shaped names anywhere (`.env*`, `*.hash`,
+step 3.1) and `src/worker.js` (the Cloudflare Workers entry). Inside those it excludes
+secret-shaped names anywhere (`.env*`, `*.hash`,
 `key-sources*.json`, `database-sources*.json`, `*.pem`, `*.key`). So docs, tests, scripts, a manifest,
 `evidence/` or a leftover `router-password.hash` are not uploaded even from a working checkout.
 The test suite checks the file with git's own ignore engine (the same syntax); how Vercel

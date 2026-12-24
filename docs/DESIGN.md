@@ -29,14 +29,14 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
 ## 2. Stack
 
 - Plain Vercel project, no framework. Node.js runtime (24.x), ESM JavaScript (`"type": "module"`),
-  JSDoc types, two runtime dependencies: `@vercel/functions` (`waitUntil`, `attachDatabasePool`)
-  and `pg` (node-postgres).
-- One function, `api/router.js`, receives every API path via `vercel.json` rewrites, so all
-  traffic shares one warm instance pool. Whether Vercel shows the function the original or the
-  rewritten URL is not documented, so the rewrite carries the route explicitly:
-  `/v1/:path*` → `/api/router?__route=v1/:path*` and `/control/:path*` →
-  `/api/router?__route=control/:path*`. The handler uses `__route` when the pathname is
-  `/api/router`, else the pathname (dev server). `supportsCancellation: true`, `maxDuration: 300`.
+  JSDoc types, three runtime dependencies: `@vercel/functions` (`waitUntil`, `attachDatabasePool`),
+  `pg` (node-postgres) and `@neondatabase/serverless` (the Worker's queries to Neon over HTTP).
+- API traffic is served by a Cloudflare Worker (`src/worker.js`, `wrangler.jsonc`): the
+  `vercel.json` rewrites forward `/v1/:path*` and `/control/:path*` to
+  `https://michael-router.michaelluochen1.workers.dev` under the same paths. The Vercel function
+  `api/router.js` is still deployed with `supportsCancellation: true` and `maxDuration: 300`, but
+  no rewrite points at it. Its handler uses the `__route` query parameter when the pathname is
+  `/api/router`, else the pathname (Worker and dev server).
   Static landing page lives in `public/` (`"framework": null`, `outputDirectory: "public"`).
 - Function region: `"regions": ["cle1"]` in `vercel.json`, next to the database (AWS us-east-2):
   every protected request makes at least one store round trip before it is answered
@@ -46,7 +46,7 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
   (`src/store/postgres.js`; `src/store/memory.js` implements the same interface for
   `ROUTER_STORE=memory` and in-process tests). Every router table lives in schema
   `michael_router`; nothing outside it is read for router state or changed.
-  - Pool: `max` 5, idle clients closed after 10 s, `connectionTimeoutMillis` 5000 (covers a cold
+  - Pool: `max` 5, idle clients closed after 2 s, `connectionTimeoutMillis` 5000 (covers a cold
     compute wake and waiting for a pool client), `application_name=michael-router`. On Vercel the
     pool is handed to `attachDatabasePool`: after each client release it keeps the instance alive
     for the pool's idle timeout plus about 100 ms (never past the function's deadline), so pg-pool
@@ -115,6 +115,7 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
 
 ```
 api/router.js            Vercel entry: export default { fetch(request) } -> src/handler.js
+src/worker.js            Cloudflare Workers entry -> src/handler.js (not uploaded to Vercel)
 src/handler.js           route table + top-level error boundary
 src/config.js            env parsing (frozen), defaults, provider table
 src/http.js              JSON responses, the OpenAI-style error envelope, bounded body reads

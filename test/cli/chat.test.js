@@ -134,11 +134,11 @@ test('ask footers: estimated and exact cost; --json output parses; the default m
   assert.equal(or.stdout, 'Hello from the fake OpenRouter API.\n');
   assert.match(or.stderr, /^provider openrouter · model vendor\/fake-ok:free · tokens 1,000 prompt \(100 cached\) \/ 200 completion · cost \$0\.001230 exact · /);
 
-  const streamed = await mr(['ask', '--json', '-m', 'gemini-2.5-flash-lite', 'hi']);
+  const streamed = await mr(['ask', '--json', '-m', 'gemini-3-flash-preview', 'hi']);
   assert.equal(streamed.code, 0, streamed.stderr);
   const s = JSON.parse(streamed.stdout);
   assert.deepEqual([s.object, s.choices[0].message.content, s.choices[0].finish_reason, s.usage.prompt_tokens], ['chat.completion', 'Hello from the fake Gemini API.', 'stop', 1200]);
-  assert.match(streamed.stderr, /· cost \$0\.000222 estimated ·/);
+  assert.match(streamed.stderr, /· cost \$0\.001410 estimated ·/);
 
   const whole = await mr(['ask', '--json', '--no-stream', '-m', 'claude-haiku-5-5', 'hi']);
   const w = JSON.parse(whole.stdout);
@@ -146,7 +146,7 @@ test('ask footers: estimated and exact cost; --json output parses; the default m
 });
 
 test('ask and test count Gemini hidden thinking tokens and cost exactly as the router records them', async () => {
-  const model = 'gemini-3.1-flash-lite';
+  const model = 'gemini-4-hydrogen';
   stack.fake.setDefaults({ scenario: 'hidden-thoughts' });
   let asked;
   let tested;
@@ -338,14 +338,14 @@ test('test: a provider with a rejected key fails its rows; exit 4 and the failur
 });
 
 test('test -m/--model checks one model on the provider it routes to; bad provider or model arguments exit 2', async () => {
-  const r = await mr(['test', '-m', 'gemini-2.5-flash', '--json']);
+  const r = await mr(['test', '-m', 'gemini-3-flash-preview', '--json']);
   assert.equal(r.code, 0, r.stderr);
   const body = JSON.parse(r.stdout);
   assert.deepEqual(
     body.results.map((/** @type {any} */ x) => [x.provider, x.mode, x.model, x.ok, x.cost_usd, x.cost_status]),
     [
-      ['gemini', 'non-stream', 'gemini-2.5-flash', true, 0.001056, 'estimated'],
-      ['gemini', 'stream', 'gemini-2.5-flash', true, 0.001056, 'estimated'],
+      ['gemini', 'non-stream', 'gemini-3-flash-preview', true, 0.00141, 'estimated'],
+      ['gemini', 'stream', 'gemini-3-flash-preview', true, 0.00141, 'estimated'],
     ],
   );
   for (const [args, stderr] of [
@@ -360,21 +360,21 @@ test('test -m/--model checks one model on the provider it routes to; bad provide
 });
 
 test('usage: per-model rows marked exact / est / unknown / ≥ partial, a totals row, and --json', async () => {
-  for (const m of ['vendor/usage-fake-ok:free', 'claude-opus-4-6', 'claude-usage-fake-ok', 'gemini-2.5-pro']) {
+  for (const m of ['vendor/usage-fake-ok:free', 'claude-sonnet-5-5', 'claude-usage-fake-ok', 'gemini-3.1-pro-preview']) {
     const r = await mr(['ask', '-m', m, 'hi']);
     assert.equal(r.code, 0, r.stderr);
   }
   stack.fake.setDefaults({ scenario: 'no-usage' });
   try {
-    const r = await mr(['ask', '--no-stream', '-m', 'gemini-2.5-pro', 'hi']);
+    const r = await mr(['ask', '--no-stream', '-m', 'gemini-3.1-pro-preview', 'hi']);
     assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stderr, /^provider gemini · model gemini-2\.5-pro · tokens not reported · cost unknown · /);
+    assert.match(r.stderr, /^provider gemini · model gemini-3\.1-pro-preview · tokens not reported · cost unknown · /);
   } finally {
     stack.fake.reset();
   }
   await waitForJson(stack.url, '/control/usage?days=1', (u) => {
     const byModel = Object.fromEntries(u.models.map((/** @type {any} */ m) => [m.model, m.requests]));
-    return byModel['gemini-2.5-pro'] === 2 && byModel['vendor/usage-fake-ok:free'] === 1 && byModel['claude-opus-4-6'] === 1 && byModel['claude-usage-fake-ok'] === 1;
+    return byModel['gemini-3.1-pro-preview'] === 2 && byModel['vendor/usage-fake-ok:free'] === 1 && byModel['claude-sonnet-5-5'] === 1 && byModel['claude-usage-fake-ok'] === 1;
   });
 
   const r = await mr(['usage', '--days', '1']);
@@ -385,9 +385,9 @@ test('usage: per-model rows marked exact / est / unknown / ≥ partial, a totals
   /** @param {string} model */
   const row = (model) => rows.find((x) => x[1] === model);
   assert.deepEqual(row('vendor/usage-fake-ok:free'), ['openrouter', 'vendor/usage-fake-ok:free', '1', '0', '1,000', '200', '100', '$0.001230 exact']);
-  assert.deepEqual(row('claude-opus-4-6'), ['claude', 'claude-opus-4-6', '1', '0', '2,500', '50', '2,000', '$0.005250 est']);
+  assert.deepEqual(row('claude-sonnet-5-5'), ['claude', 'claude-sonnet-5-5', '1', '0', '2,500', '50', '2,000', '$0.002100 est']);
   assert.deepEqual(row('claude-usage-fake-ok'), ['claude', 'claude-usage-fake-ok', '1', '0', '2,500', '50', '2,000', 'unknown']);
-  assert.deepEqual(row('gemini-2.5-pro'), ['gemini', 'gemini-2.5-pro', '2', '0', '1,200', '300', '200', '≥ $0.004275 partial']);
+  assert.deepEqual(row('gemini-3.1-pro-preview'), ['gemini', 'gemini-3.1-pro-preview', '2', '0', '1,200', '300', '200', '≥ $0.005640 partial']);
   const total = /** @type {string[]} */ (rows.find((x) => x[0] === 'total'));
   assert.match(/** @type {string} */ (total.at(-1)), /^≥ \$\d+\.\d+ partial$/);
   assert.match(r.stdout, /\ncost: exact = reported by the provider, est = .*; \d+ requests? reported no usage\.\n$/);
@@ -395,7 +395,7 @@ test('usage: per-model rows marked exact / est / unknown / ≥ partial, a totals
   const json = JSON.parse((await mr(['usage', '--days', '1', '--json'])).stdout);
   const status = Object.fromEntries(json.models.map((/** @type {any} */ m) => [m.model, m.cost_status]));
   assert.deepEqual(
-    ['vendor/usage-fake-ok:free', 'claude-opus-4-6', 'claude-usage-fake-ok', 'gemini-2.5-pro'].map((m) => status[m]),
+    ['vendor/usage-fake-ok:free', 'claude-sonnet-5-5', 'claude-usage-fake-ok', 'gemini-3.1-pro-preview'].map((m) => status[m]),
     ['exact', 'estimated', 'unknown', 'partial'],
   );
   assert.equal(json.totals.cost_status, 'partial');
