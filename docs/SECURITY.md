@@ -25,7 +25,8 @@ Adversaries considered:
 | Browser-based attacker | tricks the owner's browser into sending requests | no CORS headers; the credential is a bearer header a browser never attaches automatically; strict CSP and `frame-ancestors 'none'` on the static page |
 
 Out of scope: compromise of the Vercel account or its environment variables (they contain the
-password hash or password, `ROUTER_SECRET`, the env provider keys and the database URL),
+password hash or password, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`, the env provider keys and the
+database URL),
 compromise of the database provider's account, compromise of the owner's
 machine or of the CLI credentials file, and the upstream providers themselves.
 
@@ -75,7 +76,8 @@ router take the client IP from the first `X-Forwarded-For` entry. Vercel replace
 sent in that header and Cloudflare only appends to it. A direct caller can send both headers but
 not the secret, so its wrong passwords count against its own address whatever it claims. The two
 values are compared as SHA-256 digests with `timingSafeEqual`. The secret is scrubbed from every
-output and never sent to a provider. Without it, forwarded requests share Vercel's address.
+output and never sent to a provider. An unset or malformed value matches nothing: forwarded
+requests then share Vercel's address.
 
 ### 3.2 Algorithm
 
@@ -180,8 +182,8 @@ model names, timings, request ids, failed-login source addresses) and gateway-au
 text. They never hold text from a request, a provider or an exception: no request bodies,
 prompts, completions or request headers, no provider error messages (they can quote the prompt),
 no exception messages. No response, log line, event or store value contains the password
-(correct or guessed), the password hash, a provider key, `ROUTER_SECRET`, a database URL or its
-password. The
+(correct or guessed), the password hash, a provider key, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`,
+a database URL or its password. The
 only place request or provider text appears is the response to the request that sent it: a
 gateway or provider error message, scrubbed of secrets, goes back to that client.
 
@@ -224,9 +226,9 @@ the fake providers and real dev-server processes:
   | Error messages (also inside a stream or a 200 reply), upstream codes, content type, log lines, usage labels | replaced | replaced |
   | Successful replies of `/v1/chat/completions`, `/v1/responses`, `/v1/images/generations` and the decision route, whole and streamed | replaced | **kept** |
 
-  - Configured values: provider keys from env and store, `ROUTER_SECRET`, the database URLs and the
-    passwords in them, password hash or `ROUTER_PASSWORD`, their admin counterparts and the
-    presented bearer value. Each is found as written and as JSON text escapes it.
+  - Configured values: provider keys from env and store, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`,
+    the database URLs and the passwords in them, password hash or `ROUTER_PASSWORD`, their admin
+    counterparts and the presented bearer value. Each is found as written and as JSON text escapes it.
   - Patterns: `sk-ant-…`, `sk-or-…`, `AIza…`, `Bearer …`, hex runs ≥ 32 and base64/base64url
     runs ≥ 40 that mix digits with upper- and lower-case letters.
   - Replies keep key-shaped text because long links, ids and sealed provider data
@@ -481,7 +483,8 @@ not with its secrets. It holds: source ids (keyed HMACs of client addresses) wit
 counts and end times; auth events with the display form of the failed-login source address,
 for the newest 200 events only; the provider key records as AES-256-GCM ciphertext; daily usage
 counts per provider and model; provider cooldown expiries and safe reason labels; and the applied migration versions. It never holds the password,
-its hash, `ROUTER_SECRET`, a provider key in plaintext, a prompt or a completion. Whoever can
+its hash, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`, a provider key in plaintext, a prompt or a
+completion. Whoever can
 read the database learns usage, event metadata and failed-login addresses; whoever can write it
 can reset the limiter, delete or corrupt key overrides (a corrupt record makes that provider
 not configured, never a fallback) and change usage figures, but cannot decrypt keys or log in.

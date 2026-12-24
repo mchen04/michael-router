@@ -169,7 +169,10 @@ test('ROUTER_FORWARD_SECRET is optional, at least 32 bytes, and scrubbed', async
   assert.deepEqual(config.problems, []);
   assert.ok(config.secrets.includes(secret));
   for (const bad of ['$ROUTER_FORWARD_SECRET', 'short', secret.slice(0, 40)]) {
-    assert.deepEqual(loadConfig({ ...env, ROUTER_FORWARD_SECRET: bad }).problems, ['ROUTER_FORWARD_SECRET'], bad);
+    const refused = loadConfig({ ...env, ROUTER_FORWARD_SECRET: bad });
+    assert.deepEqual(refused.problems, ['ROUTER_FORWARD_SECRET'], bad);
+    assert.equal(refused.forwardSecret, null, 'a value somebody could guess proves nothing');
+    assert.ok(refused.secrets.includes(bad));
   }
 });
 

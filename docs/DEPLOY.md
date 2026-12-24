@@ -617,8 +617,9 @@ npm run scan                                                     # pattern rules
 ```
 
 The literal run is required before anything is pushed to a public remote. The values are the
-provider keys, the password, `ROUTER_SECRET` if it is known, and the database URLs and their
-passwords. Whoever holds the values pipes them in from their permitted sources (for example
+provider keys, the password, `ROUTER_SECRET` and `ROUTER_FORWARD_SECRET` if they are known, and the
+database URLs and their passwords. Whoever holds the values pipes them in from their permitted
+sources (for example
 `{ security find-generic-password -s <service> -a <account> -w; op read '<ref>'; } | node scripts/scan-secrets.mjs --literals-stdin`).
 The scan prints only locations and rule names, never matched text, and exits 0 when clean,
 1 with findings, 2 on a usage or git error.

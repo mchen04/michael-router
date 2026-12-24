@@ -1,5 +1,5 @@
-// Secret scrubbers. Both remove the configured values: provider keys, ROUTER_SECRET, passwords and
-// their hashes, database URLs, the presented bearer.
+// Secret scrubbers. Both remove the configured values: provider keys, ROUTER_SECRET,
+// ROUTER_FORWARD_SECRET, passwords and their hashes, database URLs, the presented bearer.
 //
 // `scrub` is for text about a request (error messages, logs, usage labels) and also removes
 // anything shaped like a key. Successful model replies go through `scrubReply` and

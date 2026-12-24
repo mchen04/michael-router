@@ -89,6 +89,15 @@ test('a direct caller cannot choose the address its wrong passwords count agains
   assert.equal((await viaVercel(OTHER_CALLER, ADMIN_PASSWORD)).status, 200, 'the claimed address is not');
 });
 
+test('a malformed secret on the Worker does not let a direct caller who sends it choose an address', async (t) => {
+  const malformed = '$ROUTER_FORWARD_SECRET';
+  const { direct } = await setup(t, 36, { ROUTER_FORWARD_SECRET: malformed });
+  const forged = { 'x-router-forward-secret': malformed, 'x-forwarded-for': OTHER_CALLER };
+  for (let i = 0; i < MAX_FAILURES; i++) assert.equal((await direct(CALLER, WRONG_PASSWORD, forged)).status, 401);
+  assert.equal((await direct(CALLER, ADMIN_PASSWORD)).status, 429, 'the sender is blocked');
+  assert.equal((await direct(OTHER_CALLER, ADMIN_PASSWORD)).status, 503, 'the claimed address is not: it reaches the configuration check');
+});
+
 for (const [side, bytes, workerEnv, vercelEnv] of /** @type {[string, number, Record<string, string>, Record<string, string>][]} */ ([
   ['the Worker', 34, {}, { ROUTER_FORWARD_SECRET: FORWARD_SECRET }],
   ['Vercel', 35, { ROUTER_FORWARD_SECRET: FORWARD_SECRET }, {}],

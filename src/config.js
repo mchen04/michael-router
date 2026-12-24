@@ -126,8 +126,11 @@ export function loadConfig(env = {}) {
   const secret = decodeSecret(secretRaw);
   if (!secret) problems.push('ROUTER_SECRET');
   // Set on the Cloudflare Worker and in Vercel, which sends it with every forwarded request.
-  const forwardSecret = read(env, 'ROUTER_FORWARD_SECRET')?.replace(/\r?\n$/, '') ?? null;
-  if (forwardSecret !== null && !decodeSecret(forwardSecret)) problems.push('ROUTER_FORWARD_SECRET');
+  // A malformed value is never matched: the caller's address is resolved before a problem answers
+  // 503, so whoever guessed such a value could choose the address its wrong passwords count against.
+  const forwardSecretRaw = read(env, 'ROUTER_FORWARD_SECRET')?.replace(/\r?\n$/, '');
+  const forwardSecret = forwardSecretRaw !== undefined && decodeSecret(forwardSecretRaw) ? forwardSecretRaw : null;
+  if (forwardSecretRaw !== undefined && !forwardSecret) problems.push('ROUTER_FORWARD_SECRET');
   const derive = (/** @type {string} */ info) => (secret ? Buffer.from(hkdfSync('sha256', secret, Buffer.alloc(0), info, 32)) : null);
 
   // Store: explicit ROUTER_STORE=memory (never in production) or a PostgreSQL URL.
@@ -178,7 +181,7 @@ export function loadConfig(env = {}) {
     passwordHashRaw,
     passwordRaw,
     secretRaw,
-    forwardSecret,
+    forwardSecretRaw,
     ...DATABASE_URL_VARS.flatMap((name) => databaseUrlSecrets(read(env, name))),
     ...PROVIDER_IDS.flatMap((id) => [providers[id].envKey, providers[id].fallbackKey]),
   ].filter((v) => typeof v === 'string');
