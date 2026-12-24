@@ -139,7 +139,7 @@ src/sse.js               incremental SSE parser/serializer
 src/usage.js             usage + cost recording and aggregation
 src/pricing.js           price lookup; data in src/pricing.json (dated, sourced)
 src/events.js            recent error/auth event log (allowlisted metadata, static text)
-src/redact.js            secret scrubber used by events and logs
+src/redact.js            secret scrubbers for errors, logs, usage labels and replies
 src/log.js               allowlisted structured logger
 src/control.js           /control/* routes
 cli/mrouter.js           CLI entry (package.json "bin": {"mrouter": ...})
@@ -303,10 +303,11 @@ Automatic selection skips it. The legacy aliases are exactly `morph-kimik31` and
 Responses:
 
 - Success, non-streaming, pass-through: upstream bytes returned unchanged with upstream status;
-  body parsed to read `usage` and scrub secrets. A 200 body that has `error` and no `choices` (OpenRouter
+  body parsed to read `usage` and scrub configured secrets (§8). A 200 body that has `error` and no `choices` (OpenRouter
   does this) is an error, not a success: mapped per the table below using `error.code` when it
   is an HTTP status, else 502.
-- Success, streaming: `text/event-stream`, status 200, events relayed as they arrive (SSE
+- Success, streaming: `text/event-stream`, status 200, events relayed as they arrive, except while
+  their text ends in a possible start of a configured secret (§8) (SSE
   comment lines such as `: OPENROUTER PROCESSING` are relayed unchanged); the tap reads `usage`
   and any in-stream error.
 - Added headers: `x-router-provider`, `x-router-request-id`, `server-timing`
@@ -400,7 +401,7 @@ Every upstream or gateway error (except plain 401s, which are `auth` events) app
 - Forwarded to `{OPENAI_BASE_URL}/v1/images/generations` with the same headers, deadline,
   fallback-key retry and error mapping as chat (§5.4).
 - The response is re-serialized after scrubbing; `data[].b64_json` values in strict base64 skip the
-  redactor, whose token pattern would otherwise replace them. A result over 4.5 MB → 502
+  redactor, because a short configured value can occur in image data by chance. A result over 4.5 MB → 502
   `response_too_large`, with usage recorded as an error.
 - Usage: `normalizeImageUsage` maps `input_tokens`/`output_tokens` to prompt/completion tokens,
   `input_tokens_details.image_tokens` to `image_input_tokens`, `output_tokens_details.text_tokens`
@@ -469,9 +470,18 @@ as zero.
   the password hash, provider keys, `ROUTER_SECRET`, the database URLs and passwords, and no provider, client or
   exception text at all: provider error messages can quote the prompt, so only the client that
   sent the request receives them (scrubbed).
-- `src/redact.js` replaces configured provider keys, the database URLs and the passwords in them
-  (as written and percent-decoded), the presented bearer value and patterns
-  (`sk-ant-…`, `sk-or-…`, `AIza…`, `Bearer …`, long base64/hex tokens) with `[redacted]`.
+- `src/redact.js` replaces configured provider keys, the passwords, the database URLs and the
+  passwords in them (as written and percent-decoded) and the presented bearer value with
+  `[redacted]`. In errors, log lines and usage labels it also replaces patterns (`sk-ant-…`,
+  `sk-or-…`, `AIza…`, `Bearer …`, long base64/hex tokens). Successful replies keep key-shaped text,
+  because links, ids and `encrypted_content` have that shape (`SECURITY.md` §5).
+- `createStreamScrubber` finds a configured value split across stream events. It joins the pieces
+  of each delta field per choice and tool call, and holds an event back while the joined text ends
+  in a possible start of a value. Whole events wait, not parts of their text, so an event with
+  nothing to replace is sent with the bytes it came with. A held event does not count as output yet,
+  so automatic selection may still move to another provider.
+  When a choice moves on to another field, a possible start shorter than 4 characters is sent, so a
+  sentence ending in "s" does not hold back the tool call after it.
 - `src/log.js` emits one JSON line per request with allowlisted fields only:
   `request_id, route, method, status, provider, model, duration_ms, upstream_ms, store_ms,
   error_code, cold`. Unknown fields are dropped. Unexpected exceptions log `request_id` and the
@@ -648,7 +658,7 @@ The shared authentication path covers every provider, key operation, state endpo
 Foreign browser origins and cross-site fetches are rejected after authentication.
 No cookie authenticates a request, and no CORS headers grant browser access.
 Password verification and cached credential comparisons use equal-length timing-safe comparisons.
-JSON responses and stream events scrub configured secrets; usage labels are scrubbed before storage.
+JSON responses and stream events scrub configured secrets; errors and usage labels are also scrubbed by pattern.
 See `SECURITY.md` for test evidence and the route matrix.
 
 OpenAI pricing comes from [official API pricing](https://developers.openai.com/api/docs/pricing), fetched 2026-10-29.

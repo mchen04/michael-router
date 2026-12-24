@@ -11,7 +11,7 @@ import { GatewayError, errorEnvelope, jsonResponse, readBody } from './http.js';
 import { modelList } from './pricing.js';
 import * as claude from './providers/claude.js';
 import { bodyError, createRelay, gemini, openrouter, openai, morph } from './providers/passthrough.js';
-import { scrubJson, scrubParsed, scrubResponse } from './redact.js';
+import { createStreamScrubber, scrubParsed, scrubReply } from './redact.js';
 import { AUTOMATIC_CHAIN, classifyFallback, cooldownEnd, retryableBilling, routeDecisionModel, routeImageModel, routeModel, usesTools } from './routing.js';
 import { DONE, createSSEParser, serializeJson } from './sse.js';
 import { normalizeDecisionUsage, normalizeImageUsage, normalizeResponseUsage, recordUsage } from './usage.js';
@@ -34,13 +34,6 @@ const RETRY_AFTER = /^(\d{1,9}|[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:
 const PASSTHROUGH = { gemini, openrouter, openai, morph };
 const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder();
-
-function scrubSseBlock(block, redact, values) {
-  if (block.startsWith('data: ') && block.endsWith('\n\n') && block.indexOf('\n') === block.length - 2) {
-    return `data: ${scrubJson(block.slice(6, -2), redact, values)}\n\n`;
-  }
-  return block.split('\n').map((line) => (line.startsWith('data: ') ? `data: ${scrubJson(line.slice(6), redact, values)}` : redact(line))).join('\n');
-}
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
 const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
@@ -305,7 +298,7 @@ async function chatAttempt(ctx, json, bytes, target) {
     const out = claude.translateResponse(body, { model, created: Math.floor(ctx.now() / 1000) });
     recordUsage(ctx, { provider, model, error: false, billable: true, usage: out.usage, usageFinal: out.usage !== null });
     const translated = JSON.stringify(out.body);
-    return new Response(scrubResponse(translated, out.body, ctx.redact, ctx.redactor.values), { status: res.status, headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers } });
+    return new Response(scrubReply(translated, out.body, ctx.redactor.values), { status: res.status, headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers } });
   }
   if ((target.automatic || provider === 'morph') && isObject(body)) {
     body = { ...body, model };
@@ -313,18 +306,18 @@ async function chatAttempt(ctx, json, bytes, target) {
   }
   const usage = PASSTHROUGH[provider].usage(isObject(body) ? body.usage : null);
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
-  return new Response(scrubResponse(text, body, ctx.redact, ctx.redactor.values), { status: res.status, headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers } });
+  return new Response(scrubReply(text, body, ctx.redactor.values), { status: res.status, headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers } });
 }
 
 /**
  * Scrub an Images API response, passing `b64_json` values through unscrubbed when they are strict
- * base64 (the redactor would replace them as token-like runs; no key fits that alphabet).
- * @param {Record<string, any>} body @param {(text: unknown) => string} redact
+ * base64: in megabytes of image data a short configured value can occur by chance.
+ * @param {Record<string, any>} body @param {string[]} values
  */
-function scrubImages(body, redact) {
+function scrubImages(body, values) {
   const images = body.data.map((/** @type {any} */ d) => (isObject(d) && typeof d.b64_json === 'string' && BASE64.test(d.b64_json) ? d.b64_json : null));
   const rest = { ...body, data: body.data.map((/** @type {any} */ d, /** @type {number} */ i) => (images[i] === null ? d : { ...d, b64_json: '' })) };
-  const safe = /** @type {any} */ (scrubParsed(rest, redact).safe);
+  const safe = /** @type {any} */ (scrubParsed(rest, values).safe);
   images.forEach((b64, i) => {
     if (b64 !== null) safe.data[i].b64_json = b64;
   });
@@ -392,7 +385,7 @@ export async function imageGenerations(ctx) {
     return upstreamError(ctx, target, { status: 502, code: 'provider_error', message: 'Unreadable response from the OpenAI Images API.', upstreamStatus: res.status, billable: true });
   }
   const usage = normalizeImageUsage(body.usage, body.data.length);
-  const out = scrubImages(body, ctx.redact);
+  const out = scrubImages(body, ctx.redactor.values);
   const tooLarge = Buffer.byteLength(out) > MAX_RESPONSE_BYTES;
   recordUsage(ctx, { provider, model, error: tooLarge, billable: true, usage, usageFinal: usage !== null });
   if (tooLarge) {
@@ -469,7 +462,7 @@ export async function decisions(ctx) {
   deadline.clear();
   const usage = normalizeDecisionUsage(isObject(body) ? body.usage : null);
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
-  return new Response(scrubResponse(text, body, ctx.redact, ctx.redactor.values), {
+  return new Response(scrubReply(text, body, ctx.redactor.values), {
     status: res.status,
     headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers },
   });
@@ -542,7 +535,7 @@ export async function responses(ctx) {
   deadline.clear();
   const usage = normalizeResponseUsage(isObject(body) ? body.usage : null);
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
-  return new Response(scrubResponse(text, body, ctx.redact, ctx.redactor.values), {
+  return new Response(scrubReply(text, body, ctx.redactor.values), {
     status: res.status,
     headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers },
   });
@@ -674,6 +667,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
       : createRelay({ stripUsageOnly: up.stripUsageOnly, normalize: PASSTHROUGH[provider].usage, model: target.automatic || provider === 'morph' ? model : undefined });
   const reader = /** @type {ReadableStream<Uint8Array>} */ (res.body).getReader();
   const parser = createSSEParser();
+  const scrubber = createStreamScrubber(ctx.redactor.values);
   let settled = false;
   let emitted = false;
   /** @type {(v?: unknown) => void} */
@@ -740,7 +734,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
             for (const item of done ? parser.end() : parser.push(value)) {
               const embeddedError = target.automatic && 'data' in item ? bodyError(parseJson(item.data)) : null;
               const step = embeddedError ? { error: embeddedError } : tap.onItem(item);
-              if (step.out) out += scrubSseBlock(step.out, ctx.redact, ctx.redactor.values);
+              if (step.out) out += scrubber.push(step.out);
               if (step.error) {
                 // Normalized and scrubbed; anything after it (including a [DONE]) is dropped.
                 const info = errorInfo(step.error);
@@ -748,14 +742,14 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
                 if (target.automatic && !emitted && !out && reason) target.failure = { reason, retryAfter: res.headers.get('retry-after') };
                 const special = info.httpCode ? mapUpstreamStatus(provider, info.httpCode, info).code : null;
                 const e = errorChunk(special ?? info.code ?? 'provider_error', info.message ?? 'Upstream stream error.');
-                return end(controller, out + e.text, { kind: 'error', code: e.code, message: e.message });
+                return end(controller, out + scrubber.end() + e.text, { kind: 'error', code: e.code, message: e.message });
               }
-              if (step.done) return end(controller, out + DONE, { kind: 'done' });
+              if (step.done) return end(controller, out + scrubber.end() + DONE, { kind: 'done' });
             }
             if (done) {
               if (target.automatic && !emitted && !out) target.failure = { reason: classifyFallback({ network: true }), retryAfter: res.headers.get('retry-after') };
               const e = errorChunk('upstream_stream_incomplete', `The ${PROVIDERS[provider].label} stream ended before it completed.`);
-              return end(controller, out + e.text, { kind: 'error', code: e.code, message: e.message });
+              return end(controller, out + scrubber.end() + e.text, { kind: 'error', code: e.code, message: e.message });
             }
             if (out) {
               emitted = true;
@@ -766,7 +760,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
           if (ctx.request.signal.aborted) return end(controller, '', { kind: 'aborted' });
           if (target.automatic && !emitted) target.failure = { reason: classifyFallback({ network: true }), retryAfter: res.headers.get('retry-after') };
           const e = deadline.timedOut ? timeoutChunk() : errorChunk('upstream_stream_incomplete', `The ${PROVIDERS[provider].label} stream broke before it completed.`);
-          end(controller, e.text, { kind: 'error', code: e.code, message: e.message });
+          end(controller, scrubber.end() + e.text, { kind: 'error', code: e.code, message: e.message });
         }
       },
       cancel() {

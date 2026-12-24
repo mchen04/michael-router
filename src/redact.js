@@ -1,5 +1,10 @@
-// Secret scrubber used by events and logs: configured values (provider keys, ROUTER_SECRET,
-// store token, password hash, the presented bearer) and well-known secret patterns.
+// Secret scrubbers. Both remove the configured values: provider keys, ROUTER_SECRET, passwords and
+// their hashes, database URLs, the presented bearer.
+//
+// `scrub` is for text about a request (error messages, logs, usage labels) and also removes
+// anything shaped like a key. Successful model replies go through `scrubReply` and
+// `createStreamScrubber`, which remove the configured values only: links, ids and sealed provider
+// data (`encrypted_content`) have the shape of a key and must arrive unchanged.
 
 export const REDACTED = '[redacted]';
 const MIN_VALUE_LENGTH = 4; // shorter "secrets" would mangle ordinary text without protecting anything
@@ -17,10 +22,45 @@ const PATTERNS = [
   [/[A-Za-z0-9+/_-]{40,}={0,2}/g, (m) => (/\d/.test(m) && /[a-z]/.test(m) && /[A-Z]/.test(m) ? REDACTED : m)],
 ];
 
-/** @param {unknown[]} values @returns {string[]} unique, longest first */
+/**
+ * @param {unknown[]} values
+ * @returns {string[]} unique, longest first; each value also as JSON text writes it, because tool
+ *   arguments are JSON inside a string
+ */
 function normalize(values) {
-  const set = new Set(values.filter((v) => typeof v === 'string' && v.length >= MIN_VALUE_LENGTH));
-  return [.../** @type {Set<string>} */ (set)].sort((a, b) => b.length - a.length);
+  const strings = /** @type {string[]} */ (values.filter((v) => typeof v === 'string' && v.length >= MIN_VALUE_LENGTH));
+  return [...new Set(strings.flatMap((v) => [v, JSON.stringify(v).slice(1, -1)]))].sort((a, b) => b.length - a.length);
+}
+
+/**
+ * The stretches of `text` that configured values cover, in order, joined where values overlap.
+ * @param {string} text @param {string[]} values
+ * @returns {{start: number, end: number}[]}
+ */
+function findValues(text, values) {
+  /** @type {{start: number, end: number}[]} */
+  const found = [];
+  for (const v of values) for (let i = text.indexOf(v); i !== -1; i = text.indexOf(v, i + 1)) found.push({ start: i, end: i + v.length });
+  found.sort((a, b) => a.start - b.start);
+  /** @type {{start: number, end: number}[]} */
+  const spans = [];
+  for (const span of found) {
+    const last = spans.at(-1);
+    if (last && span.start < last.end) last.end = Math.max(last.end, span.end);
+    else spans.push(span);
+  }
+  return spans;
+}
+
+/** @param {string} text @param {string[]} values */
+function removeValues(text, values) {
+  let out = '';
+  let at = 0;
+  for (const { start, end } of findValues(text, values)) {
+    out += text.slice(at, start) + REDACTED;
+    at = end;
+  }
+  return at === 0 ? text : out + text.slice(at);
 }
 
 /**
@@ -29,8 +69,7 @@ function normalize(values) {
  * @returns {string}
  */
 export function scrub(text, values = []) {
-  let out = typeof text === 'string' ? text : String(text ?? '');
-  for (const v of values) if (out.includes(v)) out = out.split(v).join(REDACTED);
+  let out = removeValues(typeof text === 'string' ? text : String(text ?? ''), values);
   if (!mayMatch(out)) return out;
   for (const [re, replacement] of PATTERNS) out = out.replace(re, /** @type {any} */ (replacement));
   return out;
@@ -75,16 +114,6 @@ function mayMatch(text) {
 }
 
 /**
- * @param {string} text
- * @param {string[]} values
- */
-function mayChangeJson(text, values) {
-  if (text.includes('\\')) return true;
-  for (const v of values) if (text.includes(v)) return true;
-  return mayMatch(text);
-}
-
-/**
  * @param {unknown[]} [values]
  */
 export function createRedactor(values = []) {
@@ -93,7 +122,7 @@ export function createRedactor(values = []) {
     values: list,
     /** @param {unknown[]} extra */
     with(extra) {
-      return createRedactor([...list, ...extra]);
+      return createRedactor([...values, ...extra]);
     },
     /** @param {unknown} text */
     scrub(text) {
@@ -102,45 +131,209 @@ export function createRedactor(values = []) {
   };
 }
 
-export function scrubJson(text, redact, values = []) {
-  if (!mayChangeJson(text, values)) return text;
-  let parsed;
-  try { parsed = JSON.parse(text); } catch { return redact(text); }
-  const { safe, changed } = scrubParsed(parsed, redact);
-  return changed ? JSON.stringify(safe) : text;
-}
+/** Where a reply can carry the provider's own error text: `/v1/responses` with status "failed", or one choice of several. */
+const ERROR_FIELD = /^(?:\/choices\/\d+)?\/error(?:\/|$)/;
+
+/** Whether `scrubField` could change a string in this JSON text; an escape can hide a value. @param {string} text @param {string[]} values */
+const mayChange = (text, values) => text.includes('\\') || text.includes('"error"') || values.some((v) => text.includes(v));
+
+/** One string or key of a reply. @param {string} text @param {string | null} path from mapStrings @param {string[]} values */
+const scrubField = (text, path, values) => (path !== null && ERROR_FIELD.test(path) ? scrub(text, values) : removeValues(text, values));
 
 /**
- * @param {string} text
- * @param {unknown} body
- * @param {(text: unknown) => string} redact
- * @param {string[]} [values]
- */
-export function scrubResponse(text, body, redact, values = []) {
-  if (!mayChangeJson(text, values)) return text;
-  if (body === null || body === undefined) return scrubJson(text, redact, values);
-  const { safe, changed } = scrubParsed(body, redact);
-  return changed ? JSON.stringify(safe) : text;
-}
-
-/**
+ * Copy a JSON value with `fn` applied to every object key and string, always in the same order.
  * @param {unknown} value
- * @param {(text: unknown) => string} redact
+ * @param {(text: string, path: string | null) => string} fn `path` names the string's field, such
+ *   as `/choices/0/delta/content`, with an array element's own `index` when it has one; null for a key
+ * @returns {unknown}
+ */
+function mapStrings(value, fn, path = '') {
+  if (typeof value === 'string') return fn(value, path);
+  if (Array.isArray(value)) return value.map((v, i) => mapStrings(v, fn, `${path}/${Number.isInteger(v?.index) ? v.index : i}`));
+  if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, v]) => [fn(key, null), mapStrings(v, fn, `${path}/${key}`)]));
+  return value;
+}
+
+/**
+ * Remove the configured values from a parsed reply, and anything shaped like a key from its error.
+ * @param {unknown} value @param {string[]} values
  * @returns {{safe: unknown, changed: boolean}}
  */
-export function scrubParsed(value, redact) {
+export function scrubParsed(value, values) {
   let changed = false;
-  /** @param {unknown} v @returns {unknown} */
-  const scrubValue = (v) => {
-    if (typeof v === 'string') {
-      const safe = redact(v);
-      changed ||= safe !== v;
-      return safe;
-    }
-    if (Array.isArray(v)) return v.map(scrubValue);
-    if (v && typeof v === 'object') return Object.fromEntries(Object.entries(v).map(([key, child]) => [scrubValue(key), scrubValue(child)]));
-    return v;
-  };
-  const safe = scrubValue(value);
+  const safe = mapStrings(value, (text, path) => {
+    const out = scrubField(text, path, values);
+    changed ||= out !== text;
+    return out;
+  });
   return { safe, changed };
+}
+
+/**
+ * `scrubParsed` for a whole reply. A reply with nothing to remove is returned as it came.
+ * @param {string} text
+ * @param {unknown} body `text` parsed, or undefined when it is not JSON
+ * @param {string[]} values
+ */
+export function scrubReply(text, body, values) {
+  if (body === undefined) return removeValues(text, values);
+  if (!mayChange(text, values)) return text;
+  const { safe, changed } = scrubParsed(body, values);
+  return changed ? JSON.stringify(safe) : text;
+}
+
+const DELTA = /^\/choices\/\d+\/delta\/(?:.*\/)?([^/]+)$/;
+/** Delta fields sent whole; a client joins the pieces of every other one. */
+const WHOLE_FIELDS = new Set(['role', 'type', 'id', 'name']);
+/** @param {string | null} path */
+const isJoined = (path) => {
+  const field = path === null ? null : DELTA.exec(path);
+  return field !== null && !WHOLE_FIELDS.has(field[1]);
+};
+
+/**
+ * Remove the configured values from a chat.completion.chunk stream, also when a value is split
+ * across events. An event waits only while the text it completes ends in what may be the start of
+ * a configured value; it is then sent with its own bytes, or without the value. Events keep their
+ * order, and comments (keep-alives) never wait.
+ *
+ * When a choice moves on to another field (thinking to text, text to a tool call), a possible
+ * start shorter than MIN_VALUE_LENGTH is sent, so that a sentence ending in "s" cannot hold back
+ * the rest of the reply. The scrubber remembers it: if the field resumes and completes the value,
+ * the rest of the value is removed.
+ * @param {string[]} values from a redactor: longest first
+ */
+export function createStreamScrubber(values) {
+  /**
+   * @typedef {{text: string, out: string, event: StreamEvent}} Piece one event's text of one field; `out` is what is sent
+   * @typedef {{block: string, json: unknown, pieces: Piece[], undecided: number}} StreamEvent
+   * @typedef {{tail: string, owners: {piece: Piece | null, length: number}[]}} Field `tail` is the
+   *   end of the field's text that may start a configured value; `owners` says which piece each part
+   *   of it came from, null once that part was sent
+   */
+  /** @type {StreamEvent[]} */
+  const queue = [];
+  /** @type {Map<string, Field>} */
+  const fields = new Map();
+  const longest = values[0]?.length ?? 0;
+
+  /** Where a configured value that is still arriving may start in `text`. @param {string} text */
+  function possibleStart(text) {
+    for (let i = Math.max(0, text.length - longest + 1); i < text.length; i++) {
+      const rest = text.slice(i);
+      if (values.some((v) => v.length > rest.length && v.startsWith(rest))) return i;
+    }
+    return text.length;
+  }
+
+  /** Decide the field's text up to the next possible start, or all of it at the end. @param {Field} field @param {boolean} [ended] */
+  function decide(field, ended = false) {
+    const { tail, owners } = field;
+    const spans = findValues(tail, values).map((span) => ({ ...span, marked: false }));
+    let upTo = ended ? tail.length : possibleStart(tail);
+    for (const { start, end } of spans) if (start < upTo && upTo < end) upTo = start;
+    let from = 0;
+    while (owners.length && from < upTo) {
+      const [{ piece, length }] = owners;
+      const to = Math.min(from + length, upTo);
+      if (piece) {
+        let at = from;
+        for (const span of spans) {
+          if (span.end <= at || span.start >= to) continue;
+          piece.out += tail.slice(at, Math.max(at, span.start));
+          if (!span.marked) piece.out += REDACTED;
+          span.marked = true;
+          at = Math.min(span.end, to);
+        }
+        piece.out += tail.slice(at, to);
+      }
+      if (from + length > to) {
+        owners[0].length = from + length - to;
+        break;
+      }
+      if (piece) piece.event.undecided--;
+      owners.shift();
+      from = to;
+    }
+    field.tail = tail.slice(upTo);
+  }
+
+  /** Send the field's tail as it is, and remember it. @param {Field} field */
+  function release(field) {
+    let from = 0;
+    for (const owner of field.owners) {
+      if (owner.piece) {
+        owner.piece.out += field.tail.slice(from, from + owner.length);
+        owner.piece.event.undecided--;
+        owner.piece = null;
+      }
+      from += owner.length;
+    }
+  }
+
+  /** @param {StreamEvent} event */
+  function render({ block, json, pieces }) {
+    if (!mayChange(block, values) && pieces.every((p) => p.out === p.text)) return block;
+    if (json === undefined) return removeValues(block, values);
+    let next = 0;
+    let changed = false;
+    const safe = mapStrings(json, (text, path) => {
+      const out = isJoined(path) ? pieces[next++].out : scrubField(text, path, values);
+      changed ||= out !== text;
+      return out;
+    });
+    const lines = block.slice(0, -2).split('\n');
+    const other = lines.filter((line) => !line.startsWith('data: ')).map((line) => removeValues(line, values));
+    const data = changed ? [`data: ${JSON.stringify(safe)}`] : lines.filter((line) => line.startsWith('data: '));
+    return `${[...other, ...data].join('\n')}\n\n`;
+  }
+
+  function sendDecided() {
+    let out = '';
+    while (queue.length && queue[0].undecided === 0) out += render(/** @type {StreamEvent} */ (queue.shift()));
+    return out;
+  }
+
+  return {
+    /** @param {string} block one event or comment, as serialized by sse.js @returns {string} what can be sent now */
+    push(block) {
+      if (block.startsWith(':')) return removeValues(block, values);
+      const data = block.split('\n').filter((line) => line.startsWith('data: ')).map((line) => line.slice(6)).join('\n');
+      let json;
+      try {
+        json = JSON.parse(data);
+      } catch {
+        json = undefined;
+      }
+      /** @type {StreamEvent} */
+      const event = { block, json, pieces: [], undecided: 0 };
+      queue.push(event);
+      const extended = new Set();
+      mapStrings(json, (text, path) => {
+        if (path === null || !isJoined(path)) return text;
+        const piece = { text, out: '', event };
+        event.pieces.push(piece);
+        if (text === '') return text;
+        const field = fields.get(path) ?? { tail: '', owners: [] };
+        fields.set(path, field);
+        extended.add(field);
+        event.undecided++;
+        field.tail += text;
+        field.owners.push({ piece, length: text.length });
+        decide(field);
+        return text;
+      });
+      const choices = Array.isArray(/** @type {any} */ (json)?.choices) ? /** @type {any} */ (json).choices : [];
+      choices.forEach((/** @type {any} */ choice, /** @type {number} */ i) => {
+        const prefix = `/choices/${Number.isInteger(choice?.index) ? choice.index : i}/`;
+        for (const [path, field] of fields) if (path.startsWith(prefix) && !extended.has(field) && field.tail.length < MIN_VALUE_LENGTH) release(field);
+      });
+      return sendDecided();
+    },
+    /** The stream is over: decide and send everything that still waits. @returns {string} */
+    end() {
+      for (const field of fields.values()) decide(field, true);
+      return sendDecided();
+    },
+  };
 }

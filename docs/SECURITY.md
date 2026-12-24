@@ -205,11 +205,28 @@ the fake providers and real dev-server processes:
   stream). Not recorded: requests without credentials and limiter 429s, so an unauthenticated
   flood cannot cost a store write per request or churn the list beyond the per-source failure
   budget.
-- **Redaction** (`src/redact.js`) replaces configured secrets (provider keys from env and store,
-  `ROUTER_SECRET`, the database URLs and the passwords in them, password hash or
-  `ROUTER_PASSWORD`), the presented bearer value,
-  and patterns: `sk-ant-…`, `sk-or-…`, `AIza…`, `Bearer …`, hex runs ≥ 32 and base64/base64url
-  runs ≥ 40 that mix digits with upper- and lower-case letters.
+- **Redaction** (`src/redact.js`) replaces text with `[redacted]`. What it replaces depends on
+  where the text goes:
+
+  | Text | Configured values | Key-shaped patterns |
+  | --- | --- | --- |
+  | Error messages (also inside a stream or a 200 reply), upstream codes, content type, log lines, usage labels | replaced | replaced |
+  | Successful replies of `/v1/chat/completions`, `/v1/responses`, `/v1/images/generations` and the decision route, whole and streamed | replaced | **kept** |
+
+  - Configured values: provider keys from env and store, `ROUTER_SECRET`, the database URLs and the
+    passwords in them, password hash or `ROUTER_PASSWORD`, their admin counterparts and the
+    presented bearer value. Each is found as written and as JSON text escapes it.
+  - Patterns: `sk-ant-…`, `sk-or-…`, `AIza…`, `Bearer …`, hex runs ≥ 32 and base64/base64url
+    runs ≥ 40 that mix digits with upper- and lower-case letters.
+  - Replies keep key-shaped text because long links, ids and sealed provider data
+    (`encrypted_content`) have the same shape. Replacing them broke links in tool calls and made
+    OpenAI refuse its own reasoning items.
+  - In a stream, an event waits while its text ends in what may be the start of a configured value,
+    so a value split across events is still replaced. Comments never wait.
+  - Not covered in replies: a value cut short because the reply ended inside it, a value split
+    between separate content parts or `logprobs` tokens, and a value the model encodes or spells
+    out. The router itself puts no configured value in a prompt; the provider's key goes upstream
+    only in the auth header.
 
 ## 6. HTTP surface hardening
 
@@ -535,7 +552,7 @@ If authentication cannot run, a presented credential receives only a generic 503
 | Configuration errors exposed variable names before authentication | Return 401 without credentials; verify the password and limiter before naming invalid variables |
 | Paid OpenRouter models and caller-selected alternatives could spend credits | Reject paid names and caller `models`, `route`, `preset` and `plugins`; tests assert zero upstream calls |
 | Caller provider preferences could permit paid routing | Force one free model, disable provider fallback, and cap prompt, completion, request and image prices at zero |
-| A provider key inside a requested model could enter usage records or reflected responses | Scrub usage labels, JSON string values and keys, gateway messages, upstream codes, content type and stream events |
+| A provider key inside a requested model could enter usage records or reflected responses | Scrub usage labels, gateway messages, upstream codes and content type by pattern; scrub configured keys from JSON string values and keys and from stream events (§5) |
 | Cross-site requests carrying a valid bearer could reach the handler | Reject foreign or null origins and `Sec-Fetch-Site: cross-site` after authentication; never grant CORS access |
 | Verified-password cache used ordinary string equality | Compare cached fixed-size HMAC digests with `timingSafeEqual` |
 
@@ -596,7 +613,7 @@ Choose different passwords to keep owner access usable.
 Their validation matches the user variables, including one optional trailing newline.
 Missing or invalid admin settings fail closed on control routes without disabling user chat.
 The response names only admin variables, never values.
-Both admin values enter the same log and response redactor as user credentials.
+Both admin values enter the same redactor as user credentials, for logs, errors and replies.
 
 The CLI remains owner-only.
 `mrouter login` verifies admin access before saving `admin-credentials` with mode 0600.
