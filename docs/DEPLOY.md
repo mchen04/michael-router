@@ -174,9 +174,10 @@ ROUTER_FORWARD_SECRET`) and note it for the account owner.
   (`git rev-parse HEAD`).
 - The `mrouter` CLI from that checkout, for step 6: `npm link` (or `npm install -g .`) puts it on
   your `PATH`, or run `node cli/mrouter.js …` without installing anything (`CLI.md`).
-- The Vercel CLI, logged in: `vercel whoami` prints the account or team you deploy to. Log in
-  with `vercel login`. The copy script does not pass `VERCEL_TOKEN` on to the CLI. It must list
-  `--sensitive` in `vercel env add --help`; older versions are refused (step 4.2).
+- The Vercel CLI 50.25.0 or later (`vercel --version`), logged in: `vercel whoami` prints the
+  account or team you deploy to. Log in with `vercel login`. Older versions refuse the `routes` in
+  `vercel.json` next to its `headers`. The copy script does not pass `VERCEL_TOKEN` on to the CLI,
+  and refuses one that does not list `--sensitive` in `vercel env add --help` (step 4.2).
 - A PostgreSQL database for the store (step 3): PostgreSQL 14 or later (Neon in production; the
   tests run on 18), a role that may create a schema in it, and its connection strings kept in a
   designated secret source as one dotenv document: `DATABASE_URL`, the direct endpoint (for
