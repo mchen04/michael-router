@@ -131,7 +131,7 @@ test('public site contains no owner CLI, control routes, or literal passwords', 
   }
   assert.ok(!publicFiles.some((file) => /\/docs\/cli(?:\.html|\/)/i.test(file)));
   const home = text(pages.find(({ file }) => file.endsWith('/index.html')).html);
-  assert.match(home, /OPENAI_BASE_URL=https:\/\/michael-router\.vercel\.app\/v1/);
+  assert.match(home, /OPENAI_BASE_URL=https:\/\/michael-router\.michaelluochen1\.workers\.dev\/v1/);
   assert.match(home, /OPENAI_API_KEY=['"]<password>['"]/);
 });
 

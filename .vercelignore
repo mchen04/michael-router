@@ -11,6 +11,9 @@
 # Operator-only code: migrations run from the operator's migrate command, never in the deployment.
 /src/store/migrate.js
 
+# The Cloudflare Workers entry: wrangler deploys it, and nothing on Vercel imports it.
+/src/worker.js
+
 # Never upload secret-shaped files, even inside the allowlisted directories.
 .env*
 *.hash

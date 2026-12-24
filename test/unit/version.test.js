@@ -24,8 +24,8 @@ test('package.json and vercel.json match DESIGN §2/§11', () => {
   assert.equal(vercel.buildCommand, '');
   assert.deepEqual(vercel.regions, ['cle1'], 'the function runs next to the database (DEPLOY.md step 5.1)');
   assert.deepEqual(vercel.rewrites, [
-    { source: '/v1/:path*', destination: '/api/router?__route=v1/:path*' },
-    { source: '/control/:path*', destination: '/api/router?__route=control/:path*' },
+    { source: '/v1/:path*', destination: 'https://michael-router.michaelluochen1.workers.dev/v1/:path*' },
+    { source: '/control/:path*', destination: 'https://michael-router.michaelluochen1.workers.dev/control/:path*' },
   ]);
   assert.deepEqual(vercel.functions['api/router.js'], { maxDuration: 300, supportsCancellation: true });
 });

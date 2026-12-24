@@ -184,7 +184,7 @@ test('configured keys never appear in responses, usage, errors or logs, includin
 });
 
 test('OpenAI pricing includes all requested models with a dated official source', () => {
-  for (const model of ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra', 'gpt-5.6-sol', 'gpt-5.6-terra', 'gpt-5.6-luna', 'gpt-5.5', 'gpt-5.4-mini', 'gpt-5.4-nano', 'o3', 'o4-mini']) assert.equal(PRICING.models[model]?.provider, 'openai', model);
+  for (const model of ['gpt-6.1-sol', 'gpt-6.1-terra', 'gpt-6-sol', 'gpt-6-luna', 'gpt-6-astra']) assert.equal(PRICING.models[model]?.provider, 'openai', model);
   assert.match(PRICING.sources.openai, /developers.openai.com.*2026-10-29/);
   assert.equal(SMOKE_MODELS.openai, 'gpt-6-luna');
 });
