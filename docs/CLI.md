@@ -191,7 +191,7 @@ program with `</dev/null`. The default model is the Gemini smoke model (`smoke_m
 mrouter ask "Explain HTTP/2 in one sentence"
 mrouter ask -m automatic "Explain HTTP/2 in one sentence"
 mrouter ask -m kimi-k3.1-pro "Explain HTTP/2 in one sentence"
-git diff | mrouter ask -m gemini-2.5-flash "Review this diff:"
+git diff | mrouter ask -m claude-sonnet-5-5 "Review this diff:"
 ```
 
 ### `image [-m MODEL] [-n N] [--size WxH] [--quality Q] [--format png|jpeg|webp] [-o PREFIX] PROMPT...`
@@ -231,7 +231,7 @@ from `smoke_models` in `src/pricing.json`.
 ```sh
 mrouter test
 mrouter test gemini --json
-mrouter test -m claude-sonnet-4-6
+mrouter test -m claude-sonnet-5-5
 ```
 
 ### `usage [--days N | --since YYYY-MM-DD]`
@@ -339,7 +339,7 @@ Same as `mrouter <command> --help`.
 `mrouter keys set openai`, `mrouter keys unset openai` and `mrouter keys list` support OpenAI.
 Key verification uses OpenAI's `/v1/models` endpoint without spending tokens.
 `mrouter test openai` uses `gpt-6-luna` for plain and streaming checks.
-`mrouter ask -m o3` routes to OpenAI.
+`mrouter ask -m gpt-6.1-sol` routes to OpenAI.
 
 OpenRouter accepts `openrouter/free` and model names ending in `:free`.
 Paid names return 400 `model_not_allowed` before any upstream call.
