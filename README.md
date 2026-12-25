@@ -3,10 +3,11 @@
 Michael Router is a gateway with separate user and owner passwords that speaks the OpenAI Chat Completions API and
 forwards each request to Claude (Anthropic Messages API), Gemini, OpenRouter, OpenAI or the included provider, chosen by the
 request's `model` name. `POST /v1/images/generations` forwards OpenAI Images API requests for
-`gpt-image-*` models. It runs as one Vercel function, keeps its state (stored key overrides,
-usage counters, the wrong-password limiter and recent errors) in a PostgreSQL database (schema
-`michael_router`), records usage and cost per provider and model, and comes with a command-line
-owner-only client, `mrouter`.
+`gpt-image-*` models. The live API runs on a Cloudflare Worker (`src/worker.js`, `wrangler.jsonc`),
+and Vercel forwards `/v1/*` and `/control/*` to it (`vercel.json`) while both serve the static pages
+in `public/`. It keeps its state (stored key overrides, usage counters, the wrong-password limiter
+and recent errors) in a PostgreSQL database (schema `michael_router`), records usage and cost per
+provider and model, and comes with a command-line owner-only client, `mrouter`.
 
 Friends receive only the user password and may call `/v1/*`.
 Only the separate admin password grants access to `/control/*`.
@@ -44,7 +45,7 @@ Included models: zero marginal cost under a separate subscription plan, unmetere
 Group access being free does not make Claude or OpenAI calls free to Michael, the owner.
 
 Image generation accepts only models starting with `gpt-image-`; others return 400 `model_not_routable`.
-Vercel caps responses at 4.5 MB, so without `output_format` the router asks for jpeg at compression 80 and caps `n`.
+The router caps image responses at 4.5 MB (matching Vercel's forwarding limit), so without `output_format` it asks for jpeg at compression 80 and caps `n`.
 See `docs/API.md` §3.3.
 
 Each provider supports an optional fallback environment key ending in `_API_KEY_2`.
@@ -55,7 +56,9 @@ Usage records count requests by key slot without storing keys.
 ## Requirements
 
 - Node.js 24
-- a Vercel project
+- a Cloudflare account for the Worker that serves the live API (`docs/DEPLOY.md` W.1)
+- a Vercel project for its copy of the static pages and the `/v1/*` and `/control/*` forwarding
+  route (`docs/DEPLOY.md` step 5.2)
 - PostgreSQL for the store: Neon in production, PostgreSQL 14 or later (the tests run on 18); the
   router refuses protected requests without one, and `scripts/migrate.mjs` creates its schema
   (`docs/DEPLOY.md` step 3)
@@ -103,14 +106,17 @@ PLAYWRIGHT_CORE_PATH=<dir> node tools/render-landing.mjs --out evidence/landing
 
 ## Secrets
 
-The access password exists only as a Vercel sensitive environment variable
-(`ROUTER_PASSWORD_HASH`, a scrypt hash, or `ROUTER_PASSWORD`), never in the repository. Provider
-keys come from environment variables or are stored encrypted on the router, and are never
-accepted as command arguments or written to logs.
+The live API's secrets live on the Cloudflare Worker (`npx wrangler@4 secret put`, `docs/DEPLOY.md`
+W.4), never in the repository — the access password (`ROUTER_PASSWORD_HASH`, a scrypt hash, or
+`ROUTER_PASSWORD`), `ROUTER_SECRET`, the database URL and any environment provider keys. Vercel
+project variables do not reach the Worker; only `ROUTER_FORWARD_SECRET` (`docs/DEPLOY.md` W.5) is
+shared between Vercel and the Worker so forwarded requests count wrong passwords per caller.
+Provider keys come from Worker secrets (or environment variables locally) or are stored encrypted
+in the database, and are never accepted as command arguments or written to logs.
 
 ## Owner credential
 
-Set exactly one of `ROUTER_ADMIN_PASSWORD_HASH` or `ROUTER_ADMIN_PASSWORD` on the server.
+Set exactly one of `ROUTER_ADMIN_PASSWORD_HASH` or `ROUTER_ADMIN_PASSWORD` on the Worker (`docs/DEPLOY.md` W.4).
 Use a different password from the shared user password.
 The hash uses the same scrypt format and helper as `ROUTER_PASSWORD_HASH`.
 Without an admin credential, control routes fail closed with 503; user chat remains available.
@@ -120,4 +126,4 @@ Both roles share the wrong-password limiter.
 The owner CLI reads `MROUTER_ADMIN_PASSWORD` or the separate credential saved by `mrouter login`.
 Chat can use `MROUTER_PASSWORD` or the admin credential.
 The smoke script reads the user password from stdin and the admin password from `MR_ADMIN_PASSWORD`.
-See `docs/DEPLOY.md` for a separate admin-key transfer manifest.
+See `docs/DEPLOY.md` W.4 for setting Worker secrets, and the separate admin-key transfer manifest for Vercel.
