@@ -78,9 +78,9 @@ configured: true, source: "store", updated_at}`.
 | exactly `automatic` | ordered selection (§2.1) | `automatic` |
 | exactly `kimi-k3.1-pro` or `deepseek-v4.1-flash` | `included` | `kimi-k3.1-pro`, `deepseek-v4.1-flash` |
 | contains `/` | `openrouter` (name forwarded unchanged) | `openrouter/free`, `vendor/model:free` |
-| starts with `claude-` | `claude` (Anthropic Messages API, translated) | `claude-sonnet-4-6`, `claude-haiku-4-5` |
-| starts with `gemini-` | `gemini` (Gemini's OpenAI-compatible endpoint) | `gemini-2.5-flash` |
-| starts with `gpt-` or matches `^o\d` | `openai` | `gpt-6-luna`, `o3`, `o4-mini` |
+| starts with `claude-` | `claude` (Anthropic Messages API, translated) | `claude-sonnet-5-5`, `claude-haiku-5-5` |
+| starts with `gemini-` | `gemini` (Gemini's OpenAI-compatible endpoint) | `gemini-3.5-flash-lite` |
+| starts with `gpt-` or matches `^o\d` | `openai` | `gpt-6.1-sol`, `gpt-6-luna` |
 | anything else | 400 `model_not_routable` | `unknown-model` |
 
 OpenRouter requires `:free` at the end, or exactly `openrouter/free`; other names return 400 `model_not_allowed`.
@@ -387,9 +387,9 @@ after its error is dropped. Treat a stream without `[DONE]` as failed.
 
 ```json
 {"object": "list", "data": [
-  {"id": "claude-sonnet-4-6", "object": "model", "created": 0, "owned_by": "claude",
+  {"id": "claude-sonnet-5-5", "object": "model", "created": 0, "owned_by": "claude",
    "context_length": 1000000, "max_output_tokens": 128000},
-  {"id": "gemini-2.5-flash", "object": "model", "created": 0, "owned_by": "gemini", "context_length": 1048576}
+  {"id": "gemini-3.5-flash-lite", "object": "model", "created": 0, "owned_by": "gemini"}
 ]}
 ```
 
@@ -436,7 +436,7 @@ has the metrics above, `cost_usd` and `cost_status`: `exact`, `estimated`, `mixe
 
 ```json
 [{"ts": "2026-01-01T12:00:00.000Z", "kind": "upstream", "code": "provider_rate_limited", "status": 429,
-  "upstream_status": 429, "provider": "gemini", "model": "gemini-2.5-flash",
+  "upstream_status": 429, "provider": "gemini", "model": "gemini-3.5-flash-lite",
   "message": "The provider rate-limited the request.", "request_id": "..."}]
 ```
 
@@ -565,7 +565,7 @@ printf 'Authorization: Bearer %s\n' "$MROUTER_PASSWORD" |
 curl https://<host>/v1/chat/completions \
   -H @- \
   -H "content-type: application/json" \
-  -d '{"model": "claude-haiku-4-5", "messages": [{"role": "user", "content": "Hello"}]}'
+  -d '{"model": "claude-haiku-5-5", "messages": [{"role": "user", "content": "Hello"}]}'
 ```
 
 OpenAI SDK for Python:
@@ -576,7 +576,7 @@ from openai import OpenAI
 
 client = OpenAI(base_url="https://<host>/v1", api_key=os.environ["MROUTER_PASSWORD"])
 stream = client.chat.completions.create(
-    model="gemini-2.5-flash",
+    model="gemini-3.5-flash-lite",
     messages=[{"role": "user", "content": "Hello"}],
     stream=True,
     stream_options={"include_usage": True},
@@ -587,7 +587,7 @@ for chunk in stream:
 
 # Claude-specific Messages fields go through extra_body:
 client.chat.completions.create(
-    model="claude-sonnet-4-6",
+    model="claude-sonnet-5-5",
     messages=[{"role": "user", "content": "Plan a three-day trip."}],
     extra_body={"anthropic": {"thinking": {"type": "adaptive"}}},
 )
