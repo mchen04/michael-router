@@ -9,6 +9,8 @@ import path from 'node:path';
 import { after, before, test } from 'node:test';
 import { promisify } from 'node:util';
 import { COMMANDS } from '../../cli/lib/commands.js';
+import { PRICING, costOf, priceEntry } from '../../src/pricing.js';
+import { routeImageModel, routeModel } from '../../src/routing.js';
 import { VERSION } from '../../src/version.js';
 import { CLI, configDir, finishCliSuite, loggedInHome, makeHome, runCli, startRouterStack, tableRows, waitForJson } from '../helpers/cli.js';
 import { ENV_KEYS, ADMIN_PASSWORD as PASSWORD, ROUTER_SECRET, WRONG_PASSWORD, passwordHash } from '../helpers/fixtures.js';
@@ -307,4 +309,61 @@ test('usage errors exit 2 with a one-line hint; help; --version; the bin runs di
 
   const direct = await promisify(execFile)(CLI, ['--version'], { env: { PATH: `${path.dirname(process.execPath)}:/usr/bin:/bin`, HOME: home } });
   assert.equal(direct.stdout, `mrouter ${VERSION}\n`);
+});
+
+test('help examples for ask, test and image name only listed, priced models and run with estimated cost', async () => {
+  const nowMs = Date.now();
+  const sampleUsage = { prompt_tokens: 1000, completion_tokens: 200, cached_tokens: 0, cache_write_tokens: 0, reasoning_tokens: 0 };
+  const modelToken = /\b(?:claude-[a-z0-9.-]+|gemini-[a-z0-9.-]+|gpt-[a-z0-9.-]+|o\d(?:-[a-z0-9.-]+)?|kimi-[a-z0-9.-]+|deepseek-[a-z0-9.-]+|openrouter\/[a-z0-9.:/_-]+)\b/g;
+
+  /** @param {string} source @param {string} model */
+  const assertListedAndPriced = (source, model) => {
+    assert.ok(Object.hasOwn(PRICING.models, model), `${source}: "${model}" is not in src/pricing.json`);
+    const entry = PRICING.models[model];
+    const routed = model.startsWith('gpt-image-') ? routeImageModel(model) : routeModel(model);
+    assert.equal(routed.provider, entry.provider, `${source}: "${model}" routes to ${routed.provider}, table says ${entry.provider}`);
+    if (entry.priced === false) {
+      assert.equal(costOf(entry.provider, model, { ...sampleUsage, cost: 0.001 }, nowMs).status, 'exact', `${source}: ${model}`);
+    } else {
+      assert.ok(priceEntry(entry.provider, model, nowMs), `${source}: "${model}" has no active price entry`);
+      assert.equal(costOf(entry.provider, model, sampleUsage, nowMs).status, 'estimated', `${source}: "${model}" records cost unknown`);
+    }
+  };
+
+  /** @type {Record<string, string[]>} */
+  const exampleModels = {};
+  for (const name of ['ask', 'test', 'image']) {
+    const help = await mr([name, '--help']);
+    assert.equal(help.code, 0, help.stderr);
+    assert.equal((await mr(['help', name])).stdout, help.stdout);
+
+    const found = [...help.stdout.matchAll(/\bmrouter\s+(?:ask|test|image)\b[^\n]*?\s(?:-m|--model)(?:=|\s+)(["']?)([^\s"'`]+)\1/g)].map((m) => m[2]);
+    assert.ok(found.length > 0, `mrouter ${name} --help: expected at least one -m example`);
+    exampleModels[name] = found;
+    for (const model of found) assertListedAndPriced(`mrouter ${name} --help example`, model);
+
+    if (name !== 'image') {
+      const tokens = [...new Set([...help.stdout.matchAll(modelToken)].map((m) => m[0]))];
+      assert.ok(tokens.length > 0, `mrouter ${name} --help: expected at least one model name`);
+      for (const model of tokens) assertListedAndPriced(`mrouter ${name} --help`, model);
+    }
+  }
+
+  for (const model of exampleModels.ask) {
+    const asked = await mr(['ask', '-m', model, 'Review this diff:'], { input: 'diff --git a/a b/a\n' });
+    assert.equal(asked.code, 0, asked.stderr);
+    assert.match(asked.stderr, /· cost \$\d+\.\d+ estimated ·/, `mrouter ask -m ${model} should report estimated cost`);
+  }
+  for (const model of exampleModels.test) {
+    const tested = await mr(['test', '-m', model, '--json']);
+    assert.equal(tested.code, 0, tested.stderr);
+    const body = JSON.parse(tested.stdout);
+    assert.equal(body.ok, true);
+    assert.equal(body.results.length, 2);
+    for (const row of body.results) {
+      assert.equal(row.model, model);
+      assert.equal(row.cost_status, 'estimated');
+      assert.equal(typeof row.cost_usd, 'number');
+    }
+  }
 });
