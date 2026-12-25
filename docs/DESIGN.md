@@ -4,7 +4,9 @@ Status: v1 interfaces.
 
 ## 1. What it is
 
-A private, password-protected, OpenAI-compatible HTTP gateway deployed on Vercel. A request's
+A private, password-protected, OpenAI-compatible HTTP gateway whose live API runs on a Cloudflare
+Worker, with Vercel serving a copy of the static pages and forwarding `/v1/*` and `/control/*` to
+the Worker (`DEPLOY.md`). A request's
 `model` name selects one of five upstream providers, called with the deployment owner's
 provider API keys:
 
@@ -21,37 +23,52 @@ Why Claude is not a pass-through: Anthropic's own OpenAI-compatibility layer is 
 `reasoning_effort`, does not support prompt caching and reports no cached tokens. A silent ignore
 would turn a client's structured-output request into a successful-looking wrong answer, so the
 Claude route translates OpenAI Chat Completions to the Messages API itself (raw `fetch`, no SDK,
-to keep the function dependency-free and its cold start small).
+to keep the gateway lightweight and its cold start small).
 
 Plus: a CLI (`mrouter`), a static informational landing page, a deterministic key-copy script
 for Vercel, and benchmark tooling. There is no web login and no admin UI.
 
 ## 2. Stack
 
-- Plain Vercel project, no framework. Node.js runtime (24.x), ESM JavaScript (`"type": "module"`),
-  JSDoc types, three runtime dependencies: `@vercel/functions` (`waitUntil`, `attachDatabasePool`),
-  `pg` (node-postgres) and `@neondatabase/serverless` (the Worker's queries to Neon over HTTP).
-- API traffic is served by a Cloudflare Worker (`src/worker.js`, `wrangler.jsonc`): the
-  `vercel.json` route forwards `/v1/*` and `/control/*` to
+- Cloudflare Worker (`wrangler.jsonc`, `nodejs_compat`) for the live API and a plain Vercel
+  project (no framework) for forwarding and static pages. Node.js 24.x for local development,
+  tests and the unused Vercel function, ESM JavaScript (`"type": "module"`), JSDoc types, three
+  runtime dependencies: `@neondatabase/serverless` (the Worker's queries to Neon over HTTPS),
+  `pg` (node-postgres, used outside the Worker and for non-Neon hosts) and `@vercel/functions`
+  (`waitUntil`, `attachDatabasePool`, used by `api/router.js`).
+- API traffic is served by a Cloudflare Worker (`src/worker.js`, `wrangler.jsonc`): it runs with
+  `NODE_ENV=production`, reads the client IP from `cf-connecting-ip`, uses `ctx.waitUntil`,
+  connects to Neon via `storeDriver: 'neon-http'`, enables a 15 s verified-precheck cache for
+  `/v1/*` (`cacheVerifiedPrecheckMs: 15_000`), serves `public/` via its `ASSETS` binding
+  (`run_worker_first: true`), and adds the same security headers as `vercel.json` to every
+  response. The `vercel.json` route forwards `/v1/*` and `/control/*` to
   `https://michael-router.michaelluochen1.workers.dev` under the same paths and adds
-  `ROUTER_FORWARD_SECRET` (§4) to them as `x-router-forward-secret`. The Vercel function
-  `api/router.js` is still deployed with `supportsCancellation: true` and `maxDuration: 300`, but
-  no route points at it. Its handler uses the `__route` query parameter when the pathname is
-  `/api/router`, else the pathname (Worker and dev server).
-  Static landing page lives in `public/` (`"framework": null`, `outputDirectory: "public"`).
-- Function region: `"regions": ["cle1"]` in `vercel.json`, next to the database (AWS us-east-2):
-  every protected request makes at least one store round trip before it is answered
-  (`DEPLOY.md` step 5.1).
-- Durable store: PostgreSQL (Neon in production, through its pooled endpoint) over the wire
-  protocol with `pg`, behind the domain interface in `src/store/contract.js`
-  (`src/store/postgres.js`; `src/store/memory.js` implements the same interface for
-  `ROUTER_STORE=memory` and in-process tests). Every router table lives in schema
-  `michael_router`; nothing outside it is read for router state or changed.
-  - Pool: `max` 5, idle clients closed after 2 s, `connectionTimeoutMillis` 5000 (covers a cold
-    compute wake and waiting for a pool client), `application_name=michael-router`. On Vercel the
-    pool is handed to `attachDatabasePool`: after each client release it keeps the instance alive
-    for the pool's idle timeout plus about 100 ms (never past the function's deadline), so pg-pool
-    closes the idle clients itself before the instance suspends.
+  `ROUTER_FORWARD_SECRET` (§4) to them as `x-router-forward-secret`. Vercel also serves its own
+  copy of the static landing page from `public/` (`"framework": null`,
+  `outputDirectory: "public"`). The Vercel function `api/router.js` is still deployed with
+  `supportsCancellation: true` and `maxDuration: 300`, but no route points at it. The handler
+  uses the `__route` query parameter when the pathname is `/api/router`, else the pathname
+  (Worker and dev server).
+- Placement / region: the Worker uses Cloudflare Smart Placement (`"placement": {"mode": "smart"}`
+  in `wrangler.jsonc`) to run near the database; `GET /control/health` reports `region` and
+  `commit` as `null` on the Worker because both come from Vercel environment variables
+  (`VERCEL_REGION`, `VERCEL_GIT_COMMIT_SHA`). `vercel.json` pins the unused Vercel function to
+  `"regions": ["cle1"]` (AWS us-east-2, next to Neon; `DEPLOY.md` step 5.1).
+- Durable store: PostgreSQL (Neon in production, through its pooled endpoint) behind the domain
+  interface in `src/store/contract.js` (`src/store/postgres.js`; `src/store/memory.js`
+  implements the same interface for `ROUTER_STORE=memory` and in-process tests). Every router
+  table lives in schema `michael_router`; nothing outside it is read for router state or changed.
+  - Transport and pool: on the Worker (`storeDriver: 'neon-http'`), queries to Neon hosts
+    (`*.neon.tech`) run over HTTPS via `@neondatabase/serverless` with an `AbortController`
+    enforcing the 1500 ms statement timeout (no pool). Outside the Worker (and for non-Neon
+    hosts), `pg.Pool` connects over the wire protocol: `max` 5, idle clients closed after 2 s,
+    `connectionTimeoutMillis` 5000 (covers a cold compute wake and waiting for a pool client),
+    `application_name=michael-router`. On Vercel the pool is handed to `attachDatabasePool`:
+    after each client release it keeps the instance alive for the pool's idle timeout plus about
+    100 ms (never past the function's deadline), so pg-pool closes the idle clients itself before
+    the instance suspends. `src/store/postgres.js` also caches `provider_keys` in memory for 15 s
+    (`KEYS_CACHE_TTL_MS`, invalidated on key writes/deletes on that instance) and
+    `provider_cooldowns` for 10 s (`COOLDOWN_CACHE_TTL_MS`, invalidated on cooldown writes).
   - Statements: parameterized, every table written `michael_router.<table>` (no dependence on
     `search_path`), one autocommitted statement per method (events: insert, then trim). No `SET`,
     interactive transactions or session advisory locks, so they work through PgBouncer in
@@ -66,12 +83,15 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
   - Sweep: each wrong-password statement also deletes up to 100 dead `auth_sources` rows of other
     sources (every end time passed), oldest first, skipping locked rows; a release deletes its own
     row once nothing in it is active. The table stays bounded by the sources seen recently.
-  - Timeouts (fail closed): acquiring a client is bounded by 5000 ms, then each method's
-    statements by 1500 ms on the client side. A late call rejects and its client is destroyed
+  - Timeouts (fail closed): on `neon-http`, the 1500 ms statement timeout aborts the HTTP request
+    directly. When using `pg`, acquiring a client is bounded by 5000 ms, then each method's
+    statements by 1500 ms on the client side; a late call rejects and its client is destroyed
     (`release(true)`), never reused. `failClosed` adds an outer 7000 ms timer. A late statement
     may still finish on the server; a precheck slot it took expires with its 60 s end time.
-  - TLS: `sslmode` `require`, `verify-ca` or `verify-full` connects with
-    `ssl: {rejectUnauthorized: true}` (verify-full semantics with the system CAs; the URL's
+  - TLS: on the Worker, Neon hosts (`*.neon.tech`) are queried over HTTPS via
+    `@neondatabase/serverless`. For `pg` connections, `sslmode` `require`, `verify-ca` or
+    `verify-full` connects with `ssl: {rejectUnauthorized: true}` (verify-full semantics with the
+    system CAs; the URL's
     `sslmode` and `channel_binding` are removed before pg sees it, so pg's sslmode handling and
     its warning never apply). pg's `enableChannelBinding` is on whenever TLS is, unless the URL
     sets `channel_binding=disable`: with `require`, with `prefer` and with no `channel_binding` at
@@ -102,8 +122,8 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
     confined to `michael_router` (checked statically by the tests). Refused, changing nothing:
     the schema holds objects but no `schema_migrations`; the database records a version the code
     does not know (it is newer); a recorded checksum differs from the code's.
-- Local adapter `dev/server.js` wraps the same handler with `node:http` so tests and benchmarks
-  run the exact code Vercel runs.
+- Local adapter `dev/server.js` wraps the same `src/handler.js` with `node:http` so tests and
+  benchmarks run the same gateway handler the Worker and Vercel function run.
 - Tests: `node:test`, all offline against local fakes and a task-local PostgreSQL that
   `test/helpers/postgres.js` starts per test file (binaries from `PG_BIN`, else `PATH`; unix
   socket only, in the cluster's `mr-pg-*` directory under the system temp directory; a long
@@ -115,17 +135,19 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
 ## 3. Repository layout and ownership
 
 ```
-api/router.js            Vercel entry: export default { fetch(request) } -> src/handler.js
-src/worker.js            Cloudflare Workers entry -> src/handler.js (not uploaded to Vercel)
+src/worker.js            Cloudflare Workers entry -> src/handler.js (live API; not uploaded to Vercel)
+wrangler.jsonc           Cloudflare Worker config (assets, smart placement, NODE_ENV=production)
+vercel.json              Vercel static hosting, security headers and /v1 + /control forwarding route
+api/router.js            Vercel entry: export default { fetch(request) } -> src/handler.js (deployed, no route points at it)
 src/handler.js           route table + top-level error boundary
 src/config.js            env parsing (frozen), defaults, provider table
 src/http.js              JSON responses, the OpenAI-style error envelope, bounded body reads
-src/version.js           version (package.json) and short commit (VERCEL_GIT_COMMIT_SHA)
-src/source.js            client source id (caller's IP behind Vercel; IPv6 -> /64)
+src/version.js           version (package.json) and short commit (VERCEL_GIT_COMMIT_SHA; null on the Worker)
+src/source.js            client source id (cf-connecting-ip on the Worker, forwarded caller IP behind Vercel; IPv6 -> /64)
 src/auth.js              password hash verify (scrypt) + per-instance verified cache
 src/limiter.js           wrong-password slowdown / block, shared via the store
 src/store/contract.js    store interface: method list, limiter lifetimes, input checks, StoreError
-src/store/postgres.js    PostgreSQL store (pg pool, one statement per method)
+src/store/postgres.js    PostgreSQL store (Neon HTTP on the Worker for Neon hosts, pg pool otherwise; one statement per method)
 src/store/memory.js      in-process store with the same interface and semantics
 src/store/database-url.js  database URL checks and the TLS options passed to pg (no pg import)
 src/store/migrations.js  frozen, append-only schema migrations
@@ -146,7 +168,7 @@ src/control.js           /control/* routes
 cli/mrouter.js           CLI entry (package.json "bin": {"mrouter": ...})
 cli/lib/*.js             CLI internals
 scripts/check.mjs                 `npm run check`: node --check every script, parse the JSON configs
-scripts/copy-keys-to-vercel.mjs   deterministic secret transfer (§10.1)
+scripts/copy-keys-to-vercel.mjs   deterministic secret transfer to Vercel (§10.1; Worker secrets use wrangler)
 scripts/key-sources.example.json  key manifest example (real manifest is gitignored)
 scripts/database-sources.example.json  database URL manifest example (real manifest is gitignored)
 scripts/migrate.mjs               migration plan and apply, URL from stdin (§10.2)
@@ -171,13 +193,17 @@ gitignored `evidence/` directory or outside the repository; only summaries are c
 
 ## 4. Configuration (server environment)
 
+For the live API these variables are Cloudflare Worker secrets (`DEPLOY.md` W.4). Vercel project
+variables do not reach the Worker; only `ROUTER_FORWARD_SECRET` (`DEPLOY.md` W.5) is shared
+between Vercel and the Worker.
+
 | Name | Required | Meaning |
 |------|----------|---------|
-| `ROUTER_PASSWORD_HASH` or `ROUTER_PASSWORD` | exactly one | The access password exists only as a Vercel sensitive environment variable — never in repository files, history, logs or command arguments. Preferred: `ROUTER_PASSWORD_HASH` = `scrypt$<logN>$<r>$<p>$<salt b64url>$<hash b64url>`, produced from stdin by `mrouter hash-password` or the copy script's `scrypt-hash` transform. Accepted: `ROUTER_PASSWORD` (the password itself, ≥ 12 characters), compared as HMAC digests with `timingSafeEqual`. Both set → 503 `server_misconfigured`. |
+| `ROUTER_PASSWORD_HASH` or `ROUTER_PASSWORD` | exactly one | The access password exists only as a Cloudflare Worker secret (`DEPLOY.md` W.4) — or, for the Vercel project, a Vercel sensitive environment variable — never in repository files, history, logs or command arguments. Preferred: `ROUTER_PASSWORD_HASH` = `scrypt$<logN>$<r>$<p>$<salt b64url>$<hash b64url>`, produced from stdin by `mrouter hash-password` or the copy script's `scrypt-hash` transform. Accepted: `ROUTER_PASSWORD` (the password itself, ≥ 12 characters), compared as HMAC digests with `timingSafeEqual`. Both set → 503 `server_misconfigured`. |
 | `ROUTER_SECRET` | yes | ≥32 random bytes, base64/base64url. HKDF-SHA256 derives the key-encryption key (`info="provider-keys-v1"`) and the source-id HMAC key (`info="source-id-v1"`). Never rotated by tooling (rotation orphans stored keys). |
 | `ANTHROPIC_API_KEY` `GEMINI_API_KEY` `OPENROUTER_API_KEY` `OPENAI_API_KEY` `MORPH_API_KEY` | no | Env-provided provider keys. A CLI-set key stored in the store overrides the env key. |
 | `DATABASE_URL_POOLED` (preferred) or `DATABASE_URL` | yes, unless `ROUTER_STORE=memory` | PostgreSQL URL of the store (Neon: the `-pooler` endpoint for `DATABASE_URL_POOLED`). In production the URL must name its host, user and password, and `sslmode` must be `require`, `verify-ca` or `verify-full`; `channel_binding` may be `require`, `prefer` or `disable`; any other `ssl*` parameter or `uselibpqcompat` is refused (pg would let it override the TLS settings). A refused URL is reported as its variable's name; neither set → `DATABASE_URL_POOLED/DATABASE_URL`. Both values and the passwords in them are scrubbed from every output (§8). |
-| `ROUTER_STORE=memory` | dev/test only | Refused when `VERCEL` is set or `NODE_ENV=production`. |
+| `ROUTER_STORE=memory` | dev/test only | Refused when `NODE_ENV=production` (set in `wrangler.jsonc` on the Worker) or `VERCEL` is set. |
 | `ANTHROPIC_BASE_URL` `GEMINI_BASE_URL` `OPENROUTER_BASE_URL` `OPENAI_BASE_URL` `MORPH_BASE_URL` | no | Upstream origin overrides (tests/bench). |
 | `TRUST_PROXY_HEADERS` | no | Take the client IP from `x-vercel-forwarded-for`, then `x-real-ip` (Vercel overwrites both; client-supplied values are not forwarded). Implied true when `VERCEL=1`; tests set it to simulate many sources. Never set it on the Worker, where a direct caller can send both headers. Otherwise the address of the connection is used (`cf-connecting-ip` on the Worker). |
 | `ROUTER_FORWARD_SECRET` | no | ≥32 random bytes, base64/base64url/hex, the same value on the Worker and in Vercel. A request that carries it in `x-router-forward-secret` was forwarded by Vercel, so its client IP is the first `x-forwarded-for` entry. Unset, malformed, or for a request without the right value, that header is ignored and forwarded requests share Vercel's address. Set but malformed → also 503 `server_misconfigured`. |
@@ -198,7 +224,7 @@ supported clients).
 | `POST /v1/chat/completions` | OpenAI Chat Completions, streaming and non-streaming |
 | `POST /v1/images/generations` | OpenAI Images API for `gpt-image-*` models, non-streaming (§5.6) |
 | `GET /v1/models` | OpenAI model list: known models of configured providers from the price table, each with `owned_by` = provider and, when known, `context_length` and `max_output_tokens` (Hermes reads context length from here) |
-| `GET /control/health` | version, commit, region, instance age/cold flag, store kind, latency and schema version, provider configured flags |
+| `GET /control/health` | version, commit (`null` on the Worker), region (`null` on the Worker), instance age/cold flag, store kind, latency and schema version, provider configured flags |
 | `GET /control/keys` | `[{provider, configured, source: "store"\|"env"\|"none", updated_at}]` — never values or fingerprints |
 | `PUT /control/keys/:provider` | body `{"key": "...", "verify": true}`; stores encrypted override; optional verification against the provider's model-list endpoint (no token spend), done before storing: rejected → 400 `key_rejected`, unverifiable → 502 `key_verification_unavailable`, nothing stored |
 | `DELETE /control/keys/:provider` | remove override (falls back to env) |
@@ -220,7 +246,11 @@ route table is not enumerable). Wrong method → 405.
   per-instance cache (max 16 entries) remembers whether a verified credential is the user or the
   admin password, so an admin request is not re-verified against the user hash on every call; a
   credential that verifies as neither is never cached and is checked against both hashes on every
-  attempt.
+  attempt. On the Cloudflare Worker (`cacheVerifiedPrecheckMs: 15_000`), a warm isolate also skips
+  the store precheck for up to 15 s on `/v1/*` when the presented credential and source (up to 64
+  clean sources) were just verified there, reusing its cached provider key records (invalidated on
+  `PUT`/`DELETE /control/keys/:provider` on that isolate; never used for wrong credentials or
+  `/control/*`).
 
 ### 5.2 Wrong-password slowdown and blocking (`src/limiter.js`)
 
@@ -235,11 +265,13 @@ end time is later than now, so each one expires on its own. The policy below liv
 `src/limiter.js`; the store implements each step as one atomic statement.
 
 Order on every protected request that presents a credential (no credential → 401
-`missing_credentials`, no store call, not counted):
+`missing_credentials`, no store call, not counted; on the Worker, a warm isolate may reuse a
+15 s verified-precheck cache hit for `/v1/*` as in §5.1):
 
 1. **Precheck** (`authPrecheck`, one statement and round trip): take an inflight slot (the count
    restarts at 1 when its end time has passed; the end becomes now + 60 s) and return the active
-   block end, wait end and failure count, the new inflight count, and every provider key record.
+   block end, wait end and failure count, the new inflight count, and every provider key record
+   (or reuse the store's 15 s in-memory `provider_keys` cache via `authPrecheckNoKeys`).
    - blocked → 429 `source_blocked`, `Retry-After` = remaining seconds.
    - waiting → 429 `auth_backoff`, `Retry-After` = remaining seconds, rounded up.
    - failures ≥ `AUTH_MAX_FAILURES` → 429 `source_blocked`, `Retry-After` = `AUTH_WINDOW_SECONDS`.
@@ -263,7 +295,8 @@ Order on every protected request that presents a credential (no credential → 4
 
 Guarantee to test: across any number of instances and any concurrency, wrong-password
 evaluations per source per window ≤ `AUTH_MAX_FAILURES + AUTH_MAX_INFLIGHT`, after which the
-source is blocked even for the correct password until the block expires. It holds because every
+source is blocked even for the correct password (except for up to 15 s on a warm Worker isolate
+with a fresh verified-precheck cache entry for `/v1/*`; §5.1) until the block expires. It holds because every
 precheck and failure of one source serializes on that source's row lock and acts on the latest
 committed row, so each request gets a distinct inflight and failure count.
 
@@ -285,7 +318,7 @@ Automatic selection skips it. The legacy aliases are exactly `morph-kimik31` and
 
 ### 5.4 Forwarding (`src/proxy.js`, `src/providers/*`)
 
-- Body ≤ 4 MiB (Vercel's request limit is 4.5 MB) else 413 `payload_too_large`; must be a JSON
+- Body ≤ 4 MiB (staying under Vercel's 4.5 MB forwarding/request limit) else 413 `payload_too_large`; must be a JSON
   object else 400 `invalid_json`; `model` required (400 `model_required`).
 - `gemini` and `openai` are pass-through: the body is forwarded unchanged except, for
   `gemini` with `stream: true`, `stream_options.include_usage = true` is set (if the client did
@@ -299,8 +332,8 @@ Automatic selection skips it. The legacy aliases are exactly `morph-kimik31` and
 - Upstream headers: `content-type: application/json`, the provider auth header, and
   `user-agent: michael-router/<version>`. No attribution headers (`HTTP-Referer`, titles) are
   sent. Nothing from the client is forwarded (no client auth, cookies, IP headers, `X-Stainless-*`).
-- Client disconnect aborts the upstream request (`request.signal`; `supportsCancellation` on Vercel).
-- Upstream total timeout 295 s (function `maxDuration` 300).
+- Client disconnect aborts the upstream request (`request.signal`; supported on the Worker and with `supportsCancellation` on Vercel).
+- Upstream total timeout 295 s (leaving headroom below the 300 s Vercel function `maxDuration`).
 
 Responses:
 
@@ -395,7 +428,7 @@ Every upstream or gateway error (except plain 401s, which are `auth` events) app
 - `routeImageModel` accepts only names starting with `gpt-image-` (provider `openai`); others get
   400 `model_not_routable`, with the same `model_required` and `invalid_model` checks as chat.
   `stream: true` → 400 `unsupported_parameter`.
-- `openai.prepareImages` keeps the base64 response under Vercel's 4.5 MB limit: without
+- `openai.prepareImages` keeps the base64 response under the router's 4.5 MB limit (matching Vercel's payload limit for forwarded and Vercel-function responses): without
   `output_format` it sets jpeg (webp for a transparent background) and, unless set,
   `output_compression: 80`; it caps `n` at 3 MB ÷ (pixels × bytes per pixel), with 0.5 for
   jpeg/webp and 3 for png, `auto` sized as 1536x1024, and at least 1. Changes are named in
@@ -523,7 +556,10 @@ Exit codes: 0 ok, 1 error, 2 usage, 3 gateway auth/limit, 4 upstream/provider er
 
 ### 10.1 Deterministic key copy to Vercel (`scripts/copy-keys-to-vercel.mjs`)
 
-Run by whoever deploys, on the machine that holds the permitted sources. Input: a manifest
+Manages the Vercel project's environment variables only (`DEPLOY.md` steps 3.2 and 4); they do
+not reach the live Cloudflare Worker (live Worker secrets use `npx wrangler@4 secret put`,
+`DEPLOY.md` W.4). Run by whoever deploys, on the machine that holds the permitted sources. Input:
+a manifest
 (kept outside the repository or in the gitignored `scripts/key-sources.json` or
 `scripts/database-sources.json`) pinning the target
 project (`"project": {"orgId": "team_…", "projectId": "prj_…"}`, required) and naming, for each Vercel env
@@ -591,8 +627,9 @@ Static, no login, no admin UI, no account state, no external requests (no web fo
 CDNs), works without JavaScript. Content: what the router is; the model → provider routing
 table; base URL and quickstart (curl, OpenAI Python/JS) with a placeholder for the password;
 streaming/usage/cost/error/security behavior in plain language; CLI command overview.
-Security headers via `vercel.json` (strict CSP, `nosniff`, `no-referrer`,
-`frame-ancestors 'none'`); `noindex` and a disallowing `robots.txt`.
+Served from `public/` by both the Cloudflare Worker (`ASSETS` in `wrangler.jsonc`, headers added
+by `src/worker.js`) and Vercel (`outputDirectory: "public"`, headers via `vercel.json`): strict
+CSP, `nosniff`, `no-referrer`, `frame-ancestors 'none'`; `noindex` and a disallowing `robots.txt`.
 
 Design constraints (anti-"AI slop"): no gradient blobs/mesh backgrounds, no glassmorphism,
 no purple-indigo defaults, no emoji, no icon-card feature grids, no fake metrics,
@@ -713,8 +750,9 @@ specified in `API.md` §2.1.
 
 Automatic has one absolute 285-second deadline from request entry, with at least 1 second
 remaining before starting a step. Each attempt gets only the remaining budget, including its
-stream and billing-key retry. This leaves 15 seconds below the Vercel invocation limit for
-final store work and response delivery. Exhaustion marks later steps `deadline_exhausted`
+stream and billing-key retry. This leaves 15 seconds below the 300-second Vercel function limit
+(and 10 seconds below the 295-second explicit upstream timeout) for final store work and response
+delivery. Exhaustion marks later steps `deadline_exhausted`
 and returns the aggregate unavailable error, or a gateway timeout if the final pre-fetch
 check exhausts the budget. Explicit requests keep their 295-second timeout.
 
@@ -728,8 +766,9 @@ The concrete model appears in the response body, chunks and `x-router-model`.
 `x-router-provider` identifies the answerer and `x-router-fallback` lists skipped steps.
 
 Cooldowns use provider scope because billing and availability usually affect an account or
-provider capacity across models. They live in PostgreSQL, shared by short-lived function
-instances, rather than module memory. Migration 2 adds only `provider_cooldowns`.
+provider capacity across models. They live in PostgreSQL, shared across Worker isolates and
+function instances (with a 10 s in-memory read cache in `src/store/postgres.js`), rather than
+module memory alone. Migration 2 adds only `provider_cooldowns`.
 `getCooldown(provider, nowMs)` reads active state; `setCooldown(provider, untilMs, reason)`
 atomically keeps the later expiry and its reason so concurrent writes cannot shorten a known outage.
 The memory store implements the same contract. Missing keys do not write cooldowns.

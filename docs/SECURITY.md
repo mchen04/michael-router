@@ -2,7 +2,10 @@
 
 Scope: the platform layer (authentication, limiter, store, key storage, events, logging, control
 routes), the proxy (forwarding to the providers, streaming, usage recording), the deployment
-tooling in `scripts/` (§9) and the PostgreSQL store as a trust boundary (§10). The settled
+tooling in `scripts/` (§9) and the PostgreSQL store as a trust boundary (§10). In the live setup
+(`DEPLOY.md`), a Cloudflare Worker (`src/worker.js`) serves `/v1/*`, `/control/*` and `public/`,
+while Vercel serves its own copy of `public/` and forwards `/v1/*` and `/control/*` to the
+Worker (`api/router.js` remains deployed on Vercel with no route pointing at it). The settled
 interfaces are in `DESIGN.md`; this file explains the security reasoning behind them and what the
 implementation does and does not protect against.
 
@@ -21,14 +24,15 @@ Adversaries considered:
 | Internet scanner / password guesser | sends arbitrary requests to the public URL | bearer password verified with scrypt; per-source slowdown and blocking shared across instances (§3); route table not enumerable without the password |
 | Concurrent guesser | many parallel requests from one source, spread over instances | inflight cap per source in the shared store; evaluations bounded (§3.3) |
 | Distributed guesser | many source IPs | each source gets its own budget (known limitation, §8) — the password must be long and random |
-| Log / store reader | read access to Vercel logs or the PostgreSQL database | no secrets in logs; provider keys stored only as AES-256-GCM ciphertext under a key derived from `ROUTER_SECRET`; source ids are keyed HMACs (§10) |
+| Log / store reader | read access to Cloudflare Worker or Vercel logs, or the PostgreSQL database | no secrets in logs; provider keys stored only as AES-256-GCM ciphertext under a key derived from `ROUTER_SECRET`; source ids are keyed HMACs (§10) |
 | Browser-based attacker | tricks the owner's browser into sending requests | no CORS headers; the credential is a bearer header a browser never attaches automatically; strict CSP and `frame-ancestors 'none'` on the static page |
 
-Out of scope: compromise of the Vercel account or its environment variables (they contain the
+Out of scope: compromise of the Cloudflare account or the Worker's secrets (they contain the
 password hash or password, `ROUTER_SECRET`, `ROUTER_FORWARD_SECRET`, the env provider keys and the
-database URL),
-compromise of the database provider's account, compromise of the owner's
-machine or of the CLI credentials file, and the upstream providers themselves.
+database URL), compromise of the Vercel account or its environment variables (which hold
+`ROUTER_FORWARD_SECRET` and any Vercel project variables), compromise of the database provider's
+account, compromise of the owner's machine or of the CLI credentials file, and the upstream
+providers themselves.
 
 ## 2. Authentication
 
@@ -40,9 +44,10 @@ machine or of the CLI credentials file, and the upstream providers themselves.
   (`hashPassword`, used by `mrouter hash-password`) use logN 15, r 8, p 1 (32 MiB, tens of ms).
 - Comparison uses `crypto.timingSafeEqual` on equal-length buffers.
 - Exactly one trailing line ending (`\n` or `\r\n`) is removed from `ROUTER_PASSWORD_HASH` and
-  `ROUTER_PASSWORD` before they are checked, so a value piped into `vercel env add` with its
-  newline still works. Anything more (a second newline, other whitespace) is kept and makes a
-  hash malformed (503 `server_misconfigured`) or becomes part of the password.
+  `ROUTER_PASSWORD` before they are checked, so a value piped into `wrangler secret put` or
+  `vercel env add` with its newline still works. Anything more (a second newline, other
+  whitespace) is kept and makes a hash malformed (503 `server_misconfigured`) or becomes part of
+  the password.
 - `ROUTER_PASSWORD` (the password itself, at least 12 characters) is accepted instead of the hash;
   exactly one of the two may be set. The presented and configured values are each reduced to
   HMAC-SHA256(random per-instance key, value) and the 32-byte digests compared with
@@ -52,8 +57,13 @@ machine or of the CLI credentials file, and the upstream providers themselves.
   way. The hash remains the recommended form.
 - Per-instance cache: credentials that verified correctly are remembered as
   HMAC-SHA256(random per-instance key, presented) — at most 4 entries, never the plaintext, never
-  wrong credentials. The cache only skips scrypt; the limiter precheck still runs on every
-  request, so a blocked source is refused even with a cached correct password.
+  wrong credentials. Outside the Worker the cache only skips scrypt and the limiter precheck
+  still runs on every request. On the Cloudflare Worker (`src/worker.js`,
+  `cacheVerifiedPrecheckMs: 15_000`), a warm isolate also skips the store precheck for up to
+  15 s on `/v1/*` when both the presented credential and that source (up to 64 clean sources)
+  were just verified on that isolate, reusing its cached provider key records. Wrong credentials
+  and `/control/*` requests never skip precheck, and any rejection or wrong password clears that
+  source from the isolate's cache (§8).
 
 ## 3. Wrong-password limiter (`src/limiter.js`)
 
@@ -65,9 +75,11 @@ use the full address; IPv6 uses the /64 prefix, so one subscriber's /64 is one s
 unparseable shares the `unknown` bucket. Raw IPs never appear in store keys; the display form
 (`203.0.113.7` or `2001:db8:1:2::/64`) is stored only inside auth events.
 
-The client IP comes from the TCP socket, or — only when `TRUST_PROXY_HEADERS=1` or on Vercel
-(`VERCEL` set) — from `x-vercel-forwarded-for`, then `x-real-ip`. On the Cloudflare Worker it is
-`cf-connecting-ip`, which Cloudflare sets to the address that connected to it.
+On the Cloudflare Worker, the client IP comes from `cf-connecting-ip`, which Cloudflare sets to
+the address that connected to it. Otherwise it comes from the TCP socket (`dev/server.js`), or —
+only when `TRUST_PROXY_HEADERS=1` or on the Vercel function (`VERCEL` set) — from
+`x-vercel-forwarded-for`, then `x-real-ip` (`TRUST_PROXY_HEADERS` must never be set on the
+Worker, where a direct caller can send both headers).
 
 For a request that Vercel forwarded to the Worker, that is Vercel's address, shared by many
 callers. So Vercel adds `ROUTER_FORWARD_SECRET` to each request it forwards
@@ -89,7 +101,8 @@ step is one SQL statement that locks only that source's row (`INSERT … ON CONF
 `SELECT … FOR UPDATE` in a release), so concurrent requests for one source serialize on the row
 across all instances and each sees the latest committed counts.
 
-For every protected request that presents a credential:
+For every protected request that presents a credential (except a warm Worker isolate's 15 s
+cache hit for an already-verified credential and clean source on `/v1/*`, §2):
 
 1. **Precheck**, one statement and round trip: take an inflight slot (the count restarts at 1
    when its end time has passed; the end becomes now + 60 s) and return the active block end,
@@ -128,8 +141,10 @@ counted failures or was in flight at that moment. Hence, per source and window:
 
 > wrong-password evaluations ≤ `AUTH_MAX_FAILURES + AUTH_MAX_INFLIGHT`,
 
-after which the source is refused — including the correct password — until the block (and the
-failure window) expires. The integration test sends 200 concurrent wrong guesses for one source
+after which the source is refused — including the correct password (except for up to 15 s on a
+warm Worker isolate that already verified that source's valid password for `/v1/*`; §2, §8) —
+until the block (and the failure window) expires. The integration test sends 200 concurrent wrong
+guesses for one source
 split across two server processes sharing one PostgreSQL database and asserts this bound, that every other
 request got a 429, and that the correct password is then refused with `source_blocked`.
 
@@ -145,14 +160,18 @@ request got a 429, and that the correct password is then refused with `source_bl
   key or base-URL override — makes every protected
   route fail closed. Missing credentials return 401; configuration details require a verified password and working limiter. The static
   landing page keeps working.
-- `ROUTER_STORE=memory` is refused when `VERCEL` is set or `NODE_ENV=production`. There is no
-  silent fallback to the in-process store anywhere: without `ROUTER_STORE=memory` or a database
-  URL the router is misconfigured (a per-process store would void the cross-instance bound).
+- `ROUTER_STORE=memory` is refused when `NODE_ENV=production` (set in `wrangler.jsonc` for the
+  Worker) or `VERCEL` is set. There is no silent fallback to the in-process store anywhere:
+  without `ROUTER_STORE=memory` or a database URL the router is misconfigured (a per-process
+  store would void the cross-instance bound).
 - In production, provider base URLs must be `https:` and the database URL must require TLS (§10).
 - Every credentialed outbound HTTP request (the providers, including key verification) is made
-  with `redirect: 'error'`: a redirect is never followed, so neither a provider key nor a prompt
-  can be re-sent to another origin; the proxy answers 502 `upstream_unreachable`. The store
-  speaks the PostgreSQL protocol to the host in its URL only.
+  with `redirect: 'manual'` and explicitly rejects any 3xx response (Cloudflare Workers does not
+  support `redirect: 'error'`; rejecting 3xx explicitly ensures a redirect is never followed, so
+  neither a provider key nor a prompt can be re-sent to another origin); the proxy answers 502
+  `upstream_unreachable`. The store speaks only to the host in its URL: over HTTPS via
+  `@neondatabase/serverless` on the Worker for Neon hosts, and over the PostgreSQL wire protocol
+  with `pg` otherwise.
 
 ## 4. Provider keys at rest (`src/keys.js`)
 
@@ -249,10 +268,10 @@ the fake providers and real dev-server processes:
   are ever sent, and preflight `OPTIONS` is just another unauthenticated request (401).
 - Unknown paths and wrong methods under `/v1/` and `/control/` answer 404/405 only after
   authentication, so the route table cannot be enumerated.
-- Static responses (and, on Vercel, all responses) carry the `vercel.json` headers: strict CSP
-  (`default-src 'none'`, `frame-ancestors 'none'`, no inline script or style), `nosniff`,
+- Every response — static and protected, on both the Cloudflare Worker (`src/worker.js`) and
+  Vercel (`vercel.json`), as well as `dev/server.js` — carries the same security headers: strict
+  CSP (`default-src 'none'`, `frame-ancestors 'none'`, no inline script or style), `nosniff`,
   `Referrer-Policy: no-referrer`, a deny-all `Permissions-Policy`, `X-Robots-Tag: noindex`.
-  `dev/server.js` reads the same headers from `vercel.json`.
 - Control request bodies are capped at 16 KiB (413), must be a JSON object (400).
 
 ## 7. Proxy surface (`src/proxy.js`, `src/providers/*`)
@@ -286,20 +305,27 @@ the fake providers and real dev-server processes:
   (≥ 128 bits), which makes online guessing hopeless regardless of source count. There is no
   global (all-sources) limit, so the limiter cannot be used to lock the owner out from their own
   IP.
-- **IP header trust on Vercel**: the source id relies on Vercel setting `x-vercel-forwarded-for`
-  / `x-real-ip` and not forwarding client-supplied values (documented platform behavior). If the
-  router were deployed behind another proxy with `TRUST_PROXY_HEADERS=1`, a client could choose
-  its own source id. Requests without either header share the `unknown` bucket.
+- **IP header trust**: on the Worker, the source id relies on Cloudflare setting
+  `cf-connecting-ip` to the connecting address and on `TRUST_PROXY_HEADERS` remaining unset
+  (setting `TRUST_PROXY_HEADERS=1` on the Worker or behind an untrusted proxy would let a caller
+  choose its own source id via `x-vercel-forwarded-for` / `x-real-ip`). If served by the Vercel
+  function (`VERCEL` set), it relies on Vercel setting `x-vercel-forwarded-for` / `x-real-ip`
+  and not forwarding client-supplied values. Requests without a parseable address share the
+  `unknown` bucket.
 - **Forwarding secret**: whoever holds `ROUTER_FORWARD_SECRET` can choose the source id of requests
   sent straight to the Worker, and so guess without being slowed down or block another address. It
   opens no route: the password is still checked. Replace it as in `DEPLOY.md` W.5.
 - **Per-instance verified-credential cache**: a warm instance skips scrypt for a password it
   already verified, and remembers whether it verified as the user or the admin password (so an
-  admin request is not re-verified against the user hash every time). A credential that verifies
-  as neither is never cached and is checked against both hashes on every attempt. Changing
-  `ROUTER_PASSWORD_HASH`, `ROUTER_PASSWORD`, `ROUTER_ADMIN_PASSWORD_HASH` or
-  `ROUTER_ADMIN_PASSWORD` requires a redeploy, which starts new instances with empty caches, so
-  this does not extend an old password's life.
+  admin request is not re-verified against the user hash every time). On the Worker, a warm
+  isolate also skips the store precheck for up to 15 s on `/v1/*` for a source and password it
+  just verified, so a source blocked through another isolate can still use a previously verified
+  password on that isolate for up to 15 s (`DEPLOY.md` step 8). A credential that verifies as
+  neither is never cached and is checked against both hashes and the limiter on every attempt.
+  Changing `ROUTER_PASSWORD_HASH`, `ROUTER_PASSWORD`, `ROUTER_ADMIN_PASSWORD_HASH` or
+  `ROUTER_ADMIN_PASSWORD` deploys a new version on the Worker immediately (`wrangler secret put`,
+  `DEPLOY.md` W.4) — and requires a redeploy on Vercel — starting fresh isolates/instances with
+  empty caches, so this does not extend an old password's life.
 - **Strikes count blocks, not failures**: a concurrent burst (for example the owner's own
   misconfigured client) is one strike and one `AUTH_BLOCK_SECONDS` block, not an escalation to
   24 h. If the one request that reaches `f = AUTH_MAX_FAILURES` dies between its failure statement
@@ -325,12 +351,18 @@ the fake providers and real dev-server processes:
 
 The scripts that move secrets into Vercel, check a deployment and scan the repository follow the
 same rules as the gateway: a secret goes from its source to the stdin of the program that needs
-it, and nowhere else. The procedure that uses them is `DEPLOY.md`. A deployment uploads only the
-`.vercelignore` allowlist (`api/`, `src/`, `public/`, `package.json`, `package-lock.json`,
-`vercel.json`, without secret-shaped names such as `.env*` or `*.hash`), so local secret files in
-a checkout are not uploaded (`DEPLOY.md` step 5).
+it, and nowhere else. The procedure that uses them is `DEPLOY.md`. The live API is deployed to
+the Cloudflare Worker from a clean clone (`wrangler.jsonc`, `src/`, `public/`) with
+`npx wrangler@4 deploy`, and its secrets are piped into `npx wrangler@4 secret put` (`DEPLOY.md`
+W.1, W.4). A Vercel deployment uploads only the `.vercelignore` allowlist (`api/`, `src/`,
+`public/`, `package.json`, `package-lock.json`, `vercel.json`, excluding `src/store/migrate.js`,
+`src/worker.js` and secret-shaped names such as `.env*` or `*.hash`), so local secret files in a
+checkout are not uploaded (`DEPLOY.md` step 5.2).
 
 ### 9.1 Key copy (`copy-keys-to-vercel.mjs`)
+
+This script manages the Vercel project's environment variables only (`DEPLOY.md` steps 3.2 and 4);
+they do not reach the Cloudflare Worker (live Worker secrets use `DEPLOY.md` W.4).
 
 - **Explicit sources only.** A manifest names, per variable, exactly one source: a keychain item
   (`security find-generic-password … -w`), a 1Password reference (`op read`), one variable of a
@@ -478,7 +510,7 @@ a checkout are not uploaded (`DEPLOY.md` step 5).
 
 ## 10. The store (PostgreSQL)
 
-**Trust boundary.** The database is outside the function and trusted with the router's state,
+**Trust boundary.** The database is outside the Worker (and Vercel function) and trusted with the router's state,
 not with its secrets. It holds: source ids (keyed HMACs of client addresses) with their limiter
 counts and end times; auth events with the display form of the failed-login source address,
 for the newest 200 events only; the provider key records as AES-256-GCM ciphertext; daily usage
@@ -490,17 +522,22 @@ can reset the limiter, delete or corrupt key overrides (a corrupt record makes t
 not configured, never a fallback) and change usage figures, but cannot decrypt keys or log in.
 
 **Connection strings are secrets.** `DATABASE_URL_POOLED` and `DATABASE_URL` carry the database
-password. They live only as Vercel sensitive variables (the deployment needs only the pooled
-one) and in the operator's designated source; they travel on stdin only (`DEPLOY.md` steps 3.1
-and 3.2). The router scrubs both URLs and the passwords in them, as written and percent-decoded,
-from every response, log line and event; a refused URL is reported by its variable name. Store
-errors keep only the SQLSTATE. The secret scan reports database URLs with credentials (§9.2).
+password. For the live API, `DATABASE_URL_POOLED` lives as a Cloudflare Worker secret
+(`DEPLOY.md` W.4), and both URLs stay in the operator's designated source (and, if populated for
+the Vercel project, as Vercel sensitive variables, `DEPLOY.md` step 3.2); they travel on stdin
+only (`DEPLOY.md` steps 3.1, 3.2 and W.4). The router scrubs both URLs and the passwords in
+them, as written and percent-decoded, from every response, log line and event; a refused URL is
+reported by its variable name. Store errors keep only the SQLSTATE. The secret scan reports
+database URLs with credentials (§9.2).
 
-**TLS.** In production the URL must set `sslmode` `require`, `verify-ca` or `verify-full`; each
-connects with certificate and host-name verification against the system CAs (verify-full
-semantics, stricter than libpq's `require`). Channel binding is on whenever TLS is, unless the
-URL sets `channel_binding=disable` (so also with `prefer` or no `channel_binding` at all): pg then
-uses SCRAM-SHA-256-PLUS when the server offers it, but pg does not refuse a server that offers no
+**TLS.** In production the URL must set `sslmode` `require`, `verify-ca` or `verify-full`. On
+the Cloudflare Worker, Neon hosts (`*.neon.tech`) are queried over HTTPS via
+`@neondatabase/serverless`. For `pg` wire-protocol connections (the Vercel function,
+`scripts/migrate.mjs`, non-Neon hosts and local dev), each accepted `sslmode` connects with
+certificate and host-name verification against the system CAs (verify-full semantics, stricter
+than libpq's `require`). Channel binding is on whenever TLS is, unless the URL sets
+`channel_binding=disable` (so also with `prefer` or no `channel_binding` at all): pg then uses
+SCRAM-SHA-256-PLUS when the server offers it, but pg does not refuse a server that offers no
 binding, so `channel_binding=require` is not enforced: the verified certificate is what binds
 the connection to the server. Any other `ssl*` parameter is refused, since pg would let it
 override these settings.
