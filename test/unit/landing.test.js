@@ -1,7 +1,9 @@
 import assert from 'node:assert/strict';
-import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { test } from 'node:test';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { routeModel } from '../../src/routing.js';
 
 const PUBLIC = new URL('../../public/', import.meta.url);
@@ -24,12 +26,14 @@ const testedModels = {
 };
 const recommendedModels = { claude: 'claude-opus-5-6', openai: 'gpt-6.1-sol', gemini: 'gemini-3.5-flash-lite', openrouter: 'openrouter/free' };
 
-function assertLocalReference(reference, file) {
+function assertLocalReference(reference, file, publicUrl = PUBLIC) {
   const origin = 'https://public.test';
-  const base = new URL(path.relative(new URL('.', PUBLIC).pathname, file), `${origin}/`);
+  const rootUrl = publicUrl.href.endsWith('/') ? publicUrl : new URL(`${publicUrl.href}/`);
+  const relativePath = path.relative(fileURLToPath(rootUrl), file).split(path.sep).map(encodeURIComponent).join('/');
+  const base = new URL(relativePath, `${origin}/`);
   const url = new URL(decode(reference), base);
   assert.equal(url.origin, origin, `${file}: external resource ${reference}`);
-  let target = new URL(`.${url.pathname}`, PUBLIC);
+  let target = new URL(`.${url.pathname}`, rootUrl);
   assert.ok(existsSync(target), `${file}: missing file ${reference}`);
   if (statSync(target).isDirectory()) target = new URL('index.html', target.href.endsWith('/') ? target : `${target.href}/`);
   assert.ok(statSync(target).isFile(), `${file}: missing file ${reference}`);
@@ -162,5 +166,28 @@ test('public guides explain the medium effort default and how to change it', () 
   for (const file of ['AGENTS.md', 'llms.txt']) {
     const source = readFileSync(new URL(file, PUBLIC), 'utf8');
     for (const model of Object.values(recommendedModels)) assert.ok(source.includes(model), file);
+  }
+});
+
+test('local link validation resolves relative links and anchors inside paths with spaces', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'landing test #1 '));
+  try {
+    mkdirSync(path.join(dir, 'docs'));
+    const index = path.join(dir, 'index.html');
+    const guide = path.join(dir, 'docs', 'guide.html');
+    writeFileSync(index, '<main id="main"><a href="#main">Top</a><a href="docs/guide.html#section">Guide</a></main>');
+    writeFileSync(guide, '<section id="section"><a href="../index.html#main">Home</a></section>');
+    const publicUrl = pathToFileURL(`${dir}${path.sep}`);
+
+    assertLocalReference('#main', index, publicUrl);
+    assertLocalReference('docs/guide.html#section', index, publicUrl);
+    assertLocalReference('../index.html#main', guide, publicUrl);
+    assertLocalReference('/', guide, publicUrl);
+
+    assert.throws(() => assertLocalReference('#missing', index, publicUrl), /missing anchor/);
+    assert.throws(() => assertLocalReference('missing.html', index, publicUrl), /missing file/);
+    assert.throws(() => assertLocalReference('https://example.com/a.js', index, publicUrl), /external resource/);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
   }
 });
