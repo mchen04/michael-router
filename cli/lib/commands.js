@@ -678,7 +678,7 @@ export const COMMANDS = {
       'max-tokens': { type: 'string', value: 'N', help: 'max_tokens for the reply' },
       'show-reasoning': { type: 'boolean', help: 'Print reasoning text (to stderr) when the model returns it' },
     },
-    examples: ['mrouter ask "Explain HTTP/2 in one sentence"', 'git diff | mrouter ask -m gemini-2.5-flash "Review this diff:"'],
+    examples: ['mrouter ask "Explain HTTP/2 in one sentence"', 'git diff | mrouter ask -m claude-sonnet-5-5 "Review this diff:"'],
     run: ask,
   },
   image: {
@@ -711,7 +711,7 @@ export const COMMANDS = {
       `prompt "${SMOKE_PROMPT}" and max_tokens ${SMOKE_MAX_TOKENS}. -m/--model tests that model on the provider it routes\n` +
       'to. Exits 4 if any check fails.',
     flags: { model: { type: 'string', short: 'm', value: 'MODEL', help: 'Model to test instead of the default' } },
-    examples: ['mrouter test', 'mrouter test gemini', 'mrouter test -m claude-sonnet-4-6'],
+    examples: ['mrouter test', 'mrouter test gemini', 'mrouter test -m claude-sonnet-5-5'],
     run: test,
   },
   usage: {
