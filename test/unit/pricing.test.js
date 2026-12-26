@@ -38,7 +38,7 @@ test('pricing.json: dated, sourced per provider, every entry well-formed; smoke 
     for (const f of /** @type {const} */ (['input', 'output', 'cache_read', 'cache_write'])) {
       assert.ok(e[f] === null || (typeof e[f] === 'number' && e[f] >= 0), `${id}.${f}`);
     }
-    for (const f of /** @type {const} */ (['image_input', 'text_output'])) {
+    for (const f of /** @type {const} */ (['image_input', 'text_output', 'per_song'])) {
       assert.ok(e[f] === undefined || e[f] === null || (typeof e[f] === 'number' && e[f] >= 0), `${id}.${f}`);
     }
     for (const f of e.assumed ?? []) assert.equal(typeof e[/** @type {'input'} */ (f)], 'number', `${id} assumed ${f}`);

@@ -23,6 +23,7 @@ import { GatewayError, errorEnvelope, jsonResponse, serverTimingHeader } from '.
 import { createKeyResolver } from './keys.js';
 import { createLimiter } from './limiter.js';
 import { createLogger } from './log.js';
+import { fileContent, fileStatus, interactions } from './media.js';
 import { UPSTREAM_TIMEOUT_MS, chatCompletions, decisions, imageGenerations, listModels, responses, verifyProviderKey as defaultVerifyProviderKey } from './proxy.js';
 import { createRedactor } from './redact.js';
 import { resolveSource } from './source.js';
@@ -34,6 +35,9 @@ export const ROUTES = [
   { method: 'POST', path: '/v1/decisions', handler: decisions },
   { method: 'POST', path: '/v1/responses', handler: responses },
   { method: 'POST', path: '/v1/images/generations', handler: imageGenerations },
+  { method: 'POST', path: '/v1/interactions', handler: interactions },
+  { method: 'GET', path: '/v1/files/:id', handler: fileStatus },
+  { method: 'GET', path: '/v1/files/:id/content', handler: fileContent },
   { method: 'GET', path: '/v1/models', handler: listModels },
   { method: 'GET', path: '/control/health', handler: control.health },
   { method: 'GET', path: '/control/keys', handler: control.listKeys },

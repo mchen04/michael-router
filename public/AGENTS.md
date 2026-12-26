@@ -30,6 +30,16 @@ Effort defaults to medium for Claude, OpenAI, and Gemini.
 Set `"reasoning_effort": "low" | "medium" | "high"` to change it; higher costs more.
 OpenRouter and the included models keep their own defaults.
 
+## Make images, video and music
+
+- Images: `POST /v1/images/generations` with `gpt-image-1-mini` or `gemini-nano-banana-3`.
+- Video: `POST /v1/interactions` with `gemini-omni-1.2-flash` and `response_format` `{"type":"video","delivery":"uri","duration":"5s"}`.
+- Music: `POST /v1/interactions` with `lyria-4`. It costs $0.10 per song.
+
+For video, take the file ID from `uri`. Poll `GET /v1/files/{id}` until `state` is `ACTIVE`.
+Then download `GET /v1/files/{id}/content`.
+Google media models need a Gemini key with billing. They cost Michael money, so make one at a time.
+
 ## Handle replies
 
 Set `stream: true` to stream. Read `choices[0].delta.content` and skip empty `choices` arrays.

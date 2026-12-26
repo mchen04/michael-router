@@ -385,7 +385,7 @@ test('usage: per-model rows marked exact / est / unknown / ≥ partial, a totals
   /** @param {string} model */
   const row = (model) => rows.find((x) => x[1] === model);
   assert.deepEqual(row('vendor/usage-fake-ok:free'), ['openrouter', 'vendor/usage-fake-ok:free', '1', '0', '1,000', '200', '100', '$0.001230 exact']);
-  assert.deepEqual(row('claude-sonnet-5-5'), ['claude', 'claude-sonnet-5-5', '1', '0', '2,500', '50', '2,000', '$0.002100 est']);
+  assert.deepEqual(row('claude-sonnet-5-5'), ['claude', 'claude-sonnet-5-5', '1', '0', '2,500', '50', '2,000', '$0.001900 est']);
   assert.deepEqual(row('claude-usage-fake-ok'), ['claude', 'claude-usage-fake-ok', '1', '0', '2,500', '50', '2,000', 'unknown']);
   assert.deepEqual(row('gemini-3.1-pro-preview'), ['gemini', 'gemini-3.1-pro-preview', '2', '0', '1,200', '300', '200', '≥ $0.005640 partial']);
   const total = /** @type {string[]} */ (rows.find((x) => x[0] === 'total'));

@@ -9,6 +9,7 @@ import { performance } from 'node:perf_hooks';
 import { PROVIDERS } from './config.js';
 import { GatewayError, errorEnvelope, jsonResponse, readBody } from './http.js';
 import { modelList } from './pricing.js';
+import { geminiImages } from './media.js';
 import * as claude from './providers/claude.js';
 import { bodyError, createRelay, gemini, openrouter, openai, morph } from './providers/passthrough.js';
 import { createStreamScrubber, scrubParsed, scrubReply } from './redact.js';
@@ -27,7 +28,7 @@ export const VERIFY_TIMEOUT_MS = 10_000;
 export const MAX_RESPONSE_BYTES = 4_500_000;
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
 const MESSAGE_MAX = 1000;
-const USER_AGENT = `michael-router/${VERSION}`;
+export const USER_AGENT = `michael-router/${VERSION}`;
 const UPSTREAM_CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const RETRY_AFTER = /^(\d{1,9}|[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT)$/;
@@ -36,13 +37,13 @@ const ENCODER = new TextEncoder();
 const DECODER = new TextDecoder();
 
 /** @param {unknown} v @returns {v is Record<string, any>} */
-const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
+export const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** @param {number} ms */
-const round1 = (ms) => Math.round(ms * 10) / 10;
+export const round1 = (ms) => Math.round(ms * 10) / 10;
 /** @param {string} text */
 const truncate = (text) => (text.length > MESSAGE_MAX ? `${text.slice(0, MESSAGE_MAX - 1)}…` : text);
 /** @param {string} text */
-function parseJson(text) {
+export function parseJson(text) {
   try {
     return JSON.parse(text);
   } catch {
@@ -136,7 +137,7 @@ function prepare(ctx, { provider, model, upstreamModel }, json, bytes) {
 }
 
 /** @param {any} ctx @param {'claude' | 'gemini' | 'openrouter' | 'openai' | 'morph'} provider */
-function requireKey(ctx, provider) {
+export function requireKey(ctx, provider) {
   if (!ctx.keys[provider].configured) {
     throw new GatewayError(
       503,
@@ -324,7 +325,7 @@ function scrubImages(body, values) {
   return JSON.stringify(safe);
 }
 
-/** POST /v1/images/generations (OpenAI gpt-image-* models only) @param {any} ctx @returns {Promise<Response>} */
+/** POST /v1/images/generations (OpenAI gpt-image-* and Gemini image models) @param {any} ctx @returns {Promise<Response>} */
 export async function imageGenerations(ctx) {
   const { json } = await readBody(ctx.request, MAX_BODY_BYTES);
   const { provider, model } = routeImageModel(json.model);
@@ -332,6 +333,7 @@ export async function imageGenerations(ctx) {
   ctx.log.model = model;
   requireKey(ctx, provider);
   if (json.stream === true) throw new GatewayError(400, 'unsupported_parameter', 'Streaming image generation is not supported: omit "stream".');
+  if (provider === 'gemini') return geminiImages(ctx, { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': model } }, json);
   /** @type {Target} */
   const target = { provider, model, headers: { 'x-router-provider': provider } };
   const up = openai.prepareImages(json);
@@ -547,7 +549,7 @@ export async function responses(ctx) {
  * an AbortSignal.timeout would still fire, and allocate its error, long after the call.
  * @param {AbortSignal} clientSignal @param {number} timeoutMs
  */
-function upstreamDeadline(clientSignal, timeoutMs) {
+export function upstreamDeadline(clientSignal, timeoutMs) {
   const controller = new AbortController();
   const onClientAbort = () => controller.abort(clientSignal.reason);
   const timer = setTimeout(() => {
@@ -568,7 +570,7 @@ function upstreamDeadline(clientSignal, timeoutMs) {
 }
 
 /** Read at most `max` bytes of a response body as text. @param {Response} res @param {number} max */
-async function readText(res, max) {
+export async function readText(res, max) {
   if (!res.body) return '';
   const reader = res.body.getReader();
   const chunks = [];
@@ -591,7 +593,7 @@ async function readText(res, max) {
  * @param {any} ctx @param {Target} target @param {number} status @param {UpstreamErrorInfo} info
  * @param {string | null} retryAfter @param {number} [upstreamStatus]
  */
-function httpError(ctx, target, status, info, retryAfter, upstreamStatus = status) {
+export function httpError(ctx, target, status, info, retryAfter, upstreamStatus = status) {
   const reason = classifyFallback({ provider: target.provider, status, info, aborted: ctx.request.signal.aborted });
   if (reason) target.failure = { reason, retryAfter };
   const mapped = mapUpstreamStatus(target.provider, status, info);
@@ -614,7 +616,7 @@ function httpError(ctx, target, status, info, retryAfter, upstreamStatus = statu
  * A failed fetch or body read: client gone, timeout, or unreachable/broken connection.
  * @param {any} ctx @param {Target} target @param {unknown} err @param {{timedOut: boolean}} deadline @param {number} timeoutMs
  */
-function failure(ctx, target, err, deadline, timeoutMs) {
+export function failure(ctx, target, err, deadline, timeoutMs) {
   if (ctx.request.signal.aborted) return clientGone(ctx, target);
   target.failure = { reason: classifyFallback({ network: true }), retryAfter: null };
   if (deadline.timedOut) {
@@ -633,7 +635,7 @@ function failure(ctx, target, err, deadline, timeoutMs) {
  * @param {Target} target
  * @param {{status: number, code: string, message: string, upstreamStatus?: number, headers?: Record<string, string>, billable: boolean}} e
  */
-function upstreamError(ctx, target, { status, code, message, upstreamStatus, headers = {}, billable }) {
+export function upstreamError(ctx, target, { status, code, message, upstreamStatus, headers = {}, billable }) {
   const scrubbed = truncate(ctx.redact(message));
   code = ctx.redact(code);
   ctx.error = { status, code, recorded: true };

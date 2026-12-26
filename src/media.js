@@ -1,0 +1,233 @@
+import { performance } from 'node:perf_hooks';
+import { GatewayError, jsonResponse, readBody } from './http.js';
+import {
+  MAX_BODY_BYTES,
+  UPSTREAM_TIMEOUT_MS,
+  USER_AGENT,
+  failure,
+  httpError,
+  isObject,
+  parseJson,
+  parseUpstreamError,
+  readText,
+  requireKey,
+  round1,
+  upstreamDeadline,
+  upstreamError,
+} from './proxy.js';
+import { bodyError, gemini } from './providers/passthrough.js';
+import { scrubParsed } from './redact.js';
+import { retryableBilling, routeMediaModel } from './routing.js';
+import { mediaBlocks, normalizeImageUsage, normalizeInteractionUsage, recordUsage } from './usage.js';
+
+export const MAX_MEDIA_RESPONSE_BYTES = 16 * 1024 * 1024;
+const INTERACTIONS_PATH = '/v1beta/interactions';
+const API_REVISION = '2026-05-20';
+const ERROR_BODY_MAX_BYTES = 64 * 1024;
+const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
+const FILE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
+const DOWNLOAD_HOST = /(?:^|\.)(?:googleapis|googleusercontent)\.com$/;
+
+const authHeaders = (key) => ({ 'x-goog-api-key': key });
+const contentOf = (body) => (Array.isArray(body.steps) ? body.steps : []).flatMap((step) => (Array.isArray(step?.content) ? step.content : []));
+
+function scrubMedia(body, values) {
+  const held = [];
+  const blank = (block) => {
+    if (!isObject(block) || typeof block.data !== 'string' || !BASE64.test(block.data)) return block;
+    held.push(block.data);
+    return { ...block, data: '' };
+  };
+  const steps = Array.isArray(body.steps)
+    ? body.steps.map((step) => (Array.isArray(step?.content) ? { ...step, content: step.content.map(blank) } : step))
+    : body.steps;
+  const { safe } = scrubParsed({ ...body, steps }, values);
+  for (const block of contentOf(safe)) if (isObject(block) && block.data === '') block.data = held.shift();
+  return safe;
+}
+
+async function createInteraction(ctx, target, payload) {
+  const { provider } = target;
+  const settings = ctx.config.providers[provider];
+  const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
+  const started = performance.now();
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      ctx.keySlot = attempt + 1;
+      const key = attempt === 0 ? ctx.keys[provider].key : settings.fallbackKey;
+      let res;
+      let text;
+      try {
+        res = await fetch(settings.baseUrl + INTERACTIONS_PATH, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, 'api-revision': API_REVISION, ...authHeaders(key) },
+          body: payload,
+          signal: deadline.signal,
+          redirect: 'manual',
+        });
+        if (res.status >= 300 && res.status < 400) {
+          await res.body?.cancel().catch(() => {});
+          throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+        }
+        text = res.ok ? await readText(res, MAX_MEDIA_RESPONSE_BYTES + 1) : '';
+      } catch (err) {
+        return { error: failure(ctx, target, err, deadline, timeoutMs) };
+      } finally {
+        ctx.timings.upstream = performance.now() - started;
+        ctx.log.upstream_ms = round1(ctx.timings.upstream);
+      }
+      const body = res.ok ? parseJson(text) : undefined;
+      const embedded = bodyError(body);
+      if (!res.ok || (embedded && !Array.isArray(body?.steps))) {
+        const info = parseUpstreamError(res.ok ? text : await readText(res, ERROR_BODY_MAX_BYTES).catch(() => ''));
+        const status = res.ok ? info.httpCode ?? 502 : res.status;
+        if (attempt === 0 && settings.fallbackKey && retryableBilling(status, info) && !deadline.signal.aborted) continue;
+        return { error: httpError(ctx, target, status, info, res.headers.get('retry-after'), res.status) };
+      }
+      if (text.length > MAX_MEDIA_RESPONSE_BYTES) {
+        recordUsage(ctx, { provider, model: target.model, error: true, billable: true, usage: null, usageFinal: false });
+        throw new GatewayError(
+          502,
+          'response_too_large',
+          `The generated media exceeds the ${MAX_MEDIA_RESPONSE_BYTES / 1024 / 1024} MiB response limit: ask for a smaller size, or for video set response_format.delivery to "uri" and download it from /v1/files/{id}/content.`,
+        );
+      }
+      if (!isObject(body)) {
+        return { error: upstreamError(ctx, target, { status: 502, code: 'provider_error', message: 'Unreadable response from the Gemini Interactions API.', upstreamStatus: res.status, billable: true }) };
+      }
+      return { body };
+    }
+  } finally {
+    deadline.clear();
+  }
+}
+
+export async function interactions(ctx) {
+  const { json } = await readBody(ctx.request, MAX_BODY_BYTES);
+  for (const name of ['agent', 'agent_config', 'environment', 'webhook_config']) {
+    if (Object.hasOwn(json, name)) throw new GatewayError(400, 'unsupported_parameter', `"${name}" is not supported on /v1/interactions.`);
+  }
+  for (const name of ['stream', 'background']) {
+    if (json[name] === true) throw new GatewayError(400, 'unsupported_parameter', `"${name}" is not supported on /v1/interactions: omit it.`);
+  }
+  const { provider, model } = routeMediaModel(json.model);
+  ctx.log.provider = provider;
+  ctx.log.model = model;
+  requireKey(ctx, provider);
+  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': model } };
+  const { error, body } = await createInteraction(ctx, target, JSON.stringify(json));
+  if (error) return error;
+  const usage = normalizeInteractionUsage(body);
+  recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
+  return jsonResponse(200, scrubMedia(body, ctx.redactor.values), target.headers);
+}
+
+export async function geminiImages(ctx, target, json) {
+  if (typeof json.prompt !== 'string' || json.prompt.trim() === '') {
+    throw new GatewayError(400, 'invalid_parameter', 'Image generation needs a non-empty "prompt".');
+  }
+  const up = gemini.prepareImages(json);
+  if (up.adjusted.length) target.headers['x-router-adjusted-params'] = up.adjusted.join(', ');
+  if (up.dropped.length) target.headers['x-router-dropped-params'] = up.dropped.join(', ');
+  const { error, body } = await createInteraction(ctx, target, up.payload);
+  if (error) return error;
+  const { provider, model } = target;
+  const images = mediaBlocks(body, 'image').filter((block) => typeof block.data === 'string' && BASE64.test(block.data));
+  const interactionUsage = normalizeInteractionUsage(body);
+  if (images.length === 0) {
+    recordUsage(ctx, { provider, model, error: true, billable: true, usage: interactionUsage, usageFinal: interactionUsage !== null });
+    return ctx.fail(502, 'no_image_returned', 'Gemini returned no image. The prompt may have been blocked by its safety filter.', target.headers);
+  }
+  const usage = interactionUsage && {
+    input_tokens: interactionUsage.prompt_tokens,
+    output_tokens: interactionUsage.completion_tokens,
+    total_tokens: interactionUsage.prompt_tokens + interactionUsage.completion_tokens,
+    output_tokens_details: {
+      text_tokens: interactionUsage.text_output_tokens,
+      image_tokens: interactionUsage.completion_tokens - interactionUsage.text_output_tokens,
+    },
+  };
+  const recorded = normalizeImageUsage(usage, images.length);
+  recordUsage(ctx, { provider, model, error: false, billable: true, usage: recorded, usageFinal: recorded !== null });
+  return jsonResponse(200, {
+    created: Math.floor(ctx.now() / 1000),
+    output_format: images[0].mime_type === 'image/png' ? 'png' : images[0].mime_type === 'image/webp' ? 'webp' : 'jpeg',
+    data: images.map((block) => ({ b64_json: block.data })),
+    ...(usage ? { usage } : {}),
+  }, target.headers);
+}
+
+async function requestFile(ctx, suffix) {
+  const { id } = ctx.params;
+  if (!FILE_ID.test(id)) throw new GatewayError(400, 'invalid_parameter', 'Invalid file id.');
+  const provider = 'gemini';
+  ctx.log.provider = provider;
+  requireKey(ctx, provider);
+  const target = { provider, model: undefined, headers: { 'x-router-provider': provider } };
+  const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
+  const settings = ctx.config.providers[provider];
+  const keys = [ctx.keys[provider].key, settings.fallbackKey].filter(Boolean);
+  let res;
+  let info;
+  try {
+    for (const key of keys) {
+      const options = { signal: deadline.signal, redirect: 'manual' };
+      res = await fetch(`${settings.baseUrl}/v1beta/files/${id}${suffix}`, { ...options, headers: { 'user-agent': USER_AGENT, ...authHeaders(key) } });
+      if (res.status >= 300 && res.status < 400) {
+        await res.body?.cancel().catch(() => {});
+        const next = URL.parse(res.headers.get('location') ?? '');
+        if (next?.protocol !== 'https:' || !DOWNLOAD_HOST.test(next.hostname)) throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+        res = await fetch(next, { ...options, headers: { 'user-agent': USER_AGENT } });
+      }
+      if (res.ok) return { res, target, deadline, timeoutMs };
+      info = parseUpstreamError(await readText(res, ERROR_BODY_MAX_BYTES).catch(() => ''));
+      if (res.status !== 403 && res.status !== 404) break;
+    }
+  } catch (err) {
+    deadline.clear();
+    return { error: fileFailure(ctx, target, deadline, err) };
+  }
+  deadline.clear();
+  return { error: ctx.fail(res.status === 403 || res.status === 404 ? 404 : 502, res.status === 403 || res.status === 404 ? 'file_not_found' : 'provider_error', info.message ?? 'Gemini could not return the file.', target.headers) };
+}
+
+function fileFailure(ctx, target, deadline, err) {
+  if (deadline.timedOut) return ctx.fail(504, 'upstream_timeout', 'Gemini did not return the file in time.', target.headers);
+  if (ctx.request.signal.aborted) return ctx.fail(499, 'client_closed_request', 'The client closed the request.', target.headers);
+  return ctx.fail(502, 'provider_unreachable', `Could not read the file from Gemini${err?.cause?.message === 'unexpected redirect' ? ': unexpected redirect' : ''}.`, target.headers);
+}
+
+export async function fileStatus(ctx) {
+  const { res, error, target, deadline } = await requestFile(ctx, '');
+  if (error) return error;
+  let body;
+  try {
+    body = parseJson(await readText(res, ERROR_BODY_MAX_BYTES));
+  } catch (err) {
+    return fileFailure(ctx, target, deadline, err);
+  } finally {
+    deadline.clear();
+  }
+  if (!isObject(body)) return ctx.fail(502, 'provider_error', 'Unreadable file status from Gemini.', target.headers);
+  const { state = null, mimeType = null, sizeBytes = null } = body;
+  return jsonResponse(200, scrubParsed({ id: ctx.params.id, object: 'file', state, mime_type: mimeType, size_bytes: sizeBytes === null ? null : Number(sizeBytes) }, ctx.redactor.values).safe, target.headers);
+}
+
+export async function fileContent(ctx) {
+  const { res, error, target, deadline } = await requestFile(ctx, ':download?alt=media');
+  if (error) return error;
+  const type = res.headers.get('content-type') ?? '';
+  const headers = {
+    'content-type': /^(?:video|audio|image)\/[a-z0-9.+-]+$/i.test(type) ? type : 'application/octet-stream',
+    'content-disposition': 'attachment',
+    'x-content-type-options': 'nosniff',
+    ...target.headers,
+  };
+  const length = res.headers.get('content-length');
+  if (length && !res.headers.get('content-encoding')) headers['content-length'] = length;
+  const body = res.body?.pipeThrough(new TransformStream({ flush: () => deadline.clear() })) ?? null;
+  if (!body) deadline.clear();
+  return new Response(body, { status: 200, headers });
+}

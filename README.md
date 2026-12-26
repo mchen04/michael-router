@@ -2,8 +2,8 @@
 
 Michael Router is a gateway with separate user and owner passwords that speaks the OpenAI Chat Completions API and
 forwards each request to Claude (Anthropic Messages API), Gemini, OpenRouter, OpenAI or the included provider, chosen by the
-request's `model` name. `POST /v1/images/generations` forwards OpenAI Images API requests for
-`gpt-image-*` models. The live API runs on a Cloudflare Worker (`src/worker.js`, `wrangler.jsonc`),
+request's `model` name. `POST /v1/images/generations` takes OpenAI Images API requests for
+`gpt-image-*` and Gemini image models, and `POST /v1/interactions` makes video and music with Gemini. The live API runs on a Cloudflare Worker (`src/worker.js`, `wrangler.jsonc`),
 and Vercel forwards `/v1/*` and `/control/*` to it (`vercel.json`) while both serve the static pages
 in `public/`. It keeps its state (stored key overrides, usage counters, the wrong-password limiter
 and recent errors) in a PostgreSQL database (schema `michael_router`), records usage and cost per
@@ -44,9 +44,10 @@ See [automatic semantics](docs/API.md#21-automatic-selection) for cooldowns and 
 Included models: zero marginal cost under a separate subscription plan, unmetered, still subject to the upstream provider's rate and capacity limits.
 Group access being free does not make Claude or OpenAI calls free to Michael, the owner.
 
-Image generation accepts only models starting with `gpt-image-`; others return 400 `model_not_routable`.
-The router caps image responses at 4.5 MB (matching Vercel's forwarding limit), so without `output_format` it asks for jpeg at compression 80 and caps `n`.
-See `docs/API.md` §3.3.
+Image generation accepts models starting with `gpt-image-` and Gemini image models such as `gemini-nano-banana-3`; others return 400 `model_not_routable`.
+Google's image, video and music models need a Gemini key with billing.
+The router caps OpenAI image responses at 4.5 MB (matching Vercel's forwarding limit), so without `output_format` it asks for jpeg at compression 80 and caps `n`.
+See `docs/API.md` §3.3 and §3.4.
 
 Each provider supports an optional fallback environment key ending in `_API_KEY_2`.
 The router retries billing or exhausted-credit errors once, before sending any response bytes.

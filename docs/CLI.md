@@ -200,8 +200,8 @@ Generates images with `POST /v1/images/generations` and writes each one to `PREF
 `PREFIX-2.jpg`, and so on. The prefix defaults to `image` in the current directory. The extension
 follows the returned format. The command never overwrites a file: it exits 1 instead.
 
-- The default model is `gpt-image-1-mini`. Only models that start with `gpt-image-` are accepted;
-  any other exits 2 before a request.
+- The default model is `gpt-image-1-mini`. Models that start with `gpt-image-` and Gemini image
+  models such as `gemini-nano-banana-3` are accepted; any other exits 2 before a request.
 - Without `--format`, the router returns jpeg at compression 80 and can lower `-n` so the
   response stays under 4.5 MB (API.md §3.3).
 - The file names go to stdout and the usual footer to stderr.
@@ -210,6 +210,27 @@ follows the returned format. The command never overwrites a file: it exits 1 ins
 ```sh
 mrouter image "a lighthouse at dusk"
 mrouter image -m gpt-image-2 -n 2 --size 1536x1024 -o dusk "a lighthouse at dusk"
+mrouter image -m gemini-nano-banana-3 --size 2K "a lighthouse at dusk"
+```
+
+### `video [-m MODEL] [--duration S] [--resolution R] [--aspect W:H] [--image FILE] [-o PREFIX] PROMPT...`
+
+Generates a video with `POST /v1/interactions`, waits for the file and writes `PREFIX.mp4`. The
+defaults are `gemini-omni-1.2-flash`, 5 seconds and 720p, about $0.35. `--duration` takes 3 to 15
+seconds and `--resolution` 360p, 720p, 1080p or 4k. `--image` starts from a png, jpg or webp file.
+The command never overwrites a file. The Gemini key needs billing.
+
+```sh
+mrouter video "a paper boat on a calm lake"
+```
+
+### `music [-m MODEL] [-o PREFIX] PROMPT...`
+
+Generates a song with `POST /v1/interactions` and writes `PREFIX.mp3`. The default is `lyria-4`,
+$0.10 per song. Put the length, style and lyrics in the prompt. The Gemini key needs billing.
+
+```sh
+mrouter music "a 60-second calm piano piece, instrumental"
 ```
 
 ### `test [claude|gemini|openrouter|openai|included...] [-m MODEL]`
