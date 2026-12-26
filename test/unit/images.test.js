@@ -10,12 +10,13 @@ const NOW = Date.parse('2026-10-29T12:00:00Z');
 /** @param {Record<string, any>} body */
 const sent = (body) => JSON.parse(openai.prepareImages(body).payload);
 
-test('routeImageModel: gpt-image- names route to OpenAI; every other name is a 400 in the routing style', () => {
+test('routeImageModel: gpt-image- names route to OpenAI and Gemini image names to Gemini; every other name is a 400 in the routing style', () => {
   assert.deepEqual(routeImageModel('gpt-image-2.5-sunburst'), { provider: 'openai', model: 'gpt-image-2.5-sunburst' });
   assert.deepEqual(routeImageModel('gpt-image-2-2026-04-21'), { provider: 'openai', model: 'gpt-image-2-2026-04-21' });
+  for (const model of ['gemini-nano-banana-3', 'gemini-3.1-flash-image', 'gemini-3-pro-image-preview']) assert.deepEqual(routeImageModel(model), { provider: 'gemini', model });
   /** @param {unknown} model @param {string} code */
   const refused = (model, code) => assert.throws(() => routeImageModel(model), (err) => err instanceof GatewayError && err.status === 400 && err.code === code, String(model));
-  for (const model of ['gpt-6-luna', 'dall-e-3', 'chatgpt-image-latest', 'gemini-2.5-flash-image', 'openrouter/free', 'gpt-imagine']) refused(model, 'model_not_routable');
+  for (const model of ['gpt-6-luna', 'dall-e-3', 'chatgpt-image-latest', 'gemini-4-neon', 'lyria-4', 'x/gemini-3-pro-image', 'openrouter/free', 'gpt-imagine']) refused(model, 'model_not_routable');
   refused(undefined, 'model_required');
   refused('', 'model_required');
   refused(42, 'invalid_model');

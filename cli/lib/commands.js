@@ -1,14 +1,15 @@
 // Every mrouter command (DESIGN §9). Each `run(ctx)` prints its result (a table, or the JSON with
 // --json) and throws a CliError for a nonzero exit, after printing whatever result it has.
 import { Buffer } from 'node:buffer';
-import { writeFile } from 'node:fs/promises';
+import { readFile, unlink, writeFile } from 'node:fs/promises';
+import { performance } from 'node:perf_hooks';
 import { hashPassword } from '../../src/auth.js';
 import { MIN_PASSWORD_LENGTH, PROVIDER_IDS, providerKeyProblem } from '../../src/config.js';
 import { EVENT_KINDS } from '../../src/events.js';
 import { SMOKE_MODELS, costOf } from '../../src/pricing.js';
 import { GatewayError } from '../../src/http.js';
-import { routeImageModel, routeModel } from '../../src/routing.js';
-import { normalizeImageUsage, usageDays } from '../../src/usage.js';
+import { routeImageModel, routeMediaModel, routeModel } from '../../src/routing.js';
+import { mediaBlocks, normalizeImageUsage, normalizeInteractionUsage, usageDays } from '../../src/usage.js';
 import { intFlag } from './args.js';
 import { consumeStream, requestCost, streamFailure } from './chat.js';
 import { deleteAdminCredentials, deleteCredentials, fileMode, passwordShapeOk, writeAdminCredentials, writeConfig } from './config.js';
@@ -24,6 +25,12 @@ export const KEY_ARGUMENT_REFUSAL = 'provider keys are never accepted as argumen
 export const PASSWORD_ARGUMENT_REFUSAL = 'passwords are never accepted as arguments; pipe them on stdin or use the prompt';
 export const DEFAULT_ASK_MODEL = SMOKE_MODELS.gemini;
 export const DEFAULT_IMAGE_MODEL = 'gpt-image-1-mini';
+export const DEFAULT_VIDEO_MODEL = 'gemini-omni-1.2-flash';
+export const DEFAULT_MUSIC_MODEL = 'lyria-4';
+const DEFAULT_VIDEO_SECONDS = 5;
+const FILE_POLL_MS = 3000;
+const INPUT_IMAGES = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', webp: 'image/webp' };
+const MEDIA_EXTENSIONS = { 'video/mp4': 'mp4', 'audio/mpeg': 'mp3', 'audio/mp3': 'mp3', 'audio/wav': 'wav', 'audio/x-wav': 'wav' };
 export const SMOKE_PROMPT = 'Reply with the single word: pong';
 const SMOKE_MAX_TOKENS = 256;
 const CONTROL_TIMEOUT_S = 30;
@@ -463,6 +470,98 @@ async function image(ctx) {
   footer(ctx, provider, model, { usage: u, cost }, { ttfbMs, totalMs });
 }
 
+async function downloadFile(ctx, client, id, file) {
+  const until = performance.now() + CHAT_TIMEOUT_S * 1000;
+  for (;;) {
+    const { json } = await client.get(`/v1/files/${id}`);
+    if (json.state === 'ACTIVE') break;
+    if (json.state === 'FAILED') throw new CliError('Gemini could not finish the file');
+    if (performance.now() > until) throw new CliError(`the file ${id} was not ready in time`);
+    await new Promise((resolve) => setTimeout(resolve, FILE_POLL_MS));
+  }
+  const { res } = await client.open('GET', `/v1/files/${id}/content`);
+  try {
+    await writeFile(file, res.body ?? '', { flag: 'wx' });
+  } catch (err) {
+    if (err?.code === 'EEXIST') throw new CliError(`${file} already exists; choose another --out`);
+    await unlink(file).catch(() => {});
+    if (err?.code) throw err;
+    throw client.networkError(err);
+  }
+}
+
+async function createMedia(ctx, { kind, model, input, format }) {
+  try {
+    routeMediaModel(model);
+  } catch (err) {
+    if (!(err instanceof GatewayError)) throw err;
+    throw usageError(err.message.replace(/\.$/, ''));
+  }
+  const out = typeof ctx.flags.out === 'string' ? ctx.flags.out : kind;
+  const client = await ctx.client(CHAT_TIMEOUT_S);
+  const { res, json, ttfbMs, totalMs } = await client.request('POST', '/v1/interactions', { model, input, ...(format ? { response_format: format } : {}) });
+  const provider = res.headers.get('x-router-provider') ?? '';
+  const block = mediaBlocks(json, kind === 'music' ? 'audio' : kind).at(-1);
+  if (!block) throw new CliError(`Gemini returned no ${kind}; its safety filter may have blocked the prompt`);
+  const mime = String(block.mime_type ?? '').split(';')[0];
+  const file = `${out}.${Object.hasOwn(MEDIA_EXTENSIONS, mime) ? MEDIA_EXTENSIONS[mime] : kind === 'music' ? 'mp3' : 'mp4'}`;
+  if (typeof block.data === 'string') {
+    try {
+      await writeFile(file, Buffer.from(block.data, 'base64'), { flag: 'wx' });
+    } catch (err) {
+      if (err?.code === 'EEXIST') throw new CliError(`${file} already exists; choose another --out`);
+      throw err;
+    }
+  } else {
+    const id = /\/files\/([a-z0-9-]{1,64})(?:[:?]|$)/.exec(block.uri)?.[1];
+    if (!id) throw new CliError('Gemini returned a file address the router cannot download');
+    await downloadFile(ctx, client, id, file);
+  }
+  const usage = normalizeInteractionUsage(json);
+  const c = usage && provider ? costOf(provider, model, usage, ctx.now()) : { status: 'unknown', nusd: 0 };
+  const cost = { usd: c.nusd / 1e9, status: c.status };
+  if (ctx.json) ctx.printJson({ provider, model, files: [file], interaction_id: json.id ?? null, usage: json.usage ?? null, cost });
+  else ctx.print(`${file}\n`);
+  footer(ctx, provider, model, { usage, cost }, { ttfbMs, totalMs });
+}
+
+function mediaPrompt(ctx) {
+  const prompt = ctx.positionals.join(' ');
+  if (prompt.trim() === '') throw usageError('no prompt: pass it as arguments');
+  return prompt;
+}
+
+async function video(ctx) {
+  const prompt = mediaPrompt(ctx);
+  const seconds = intFlag(ctx.flags.duration, 'duration', 3, 15) ?? DEFAULT_VIDEO_SECONDS;
+  const format = { type: 'video', delivery: 'uri', duration: `${seconds}s`, resolution: '720p' };
+  if (typeof ctx.flags.resolution === 'string') {
+    if (!['360p', '720p', '1080p', '4k'].includes(ctx.flags.resolution)) throw usageError('--resolution must be 360p, 720p, 1080p or 4k');
+    format.resolution = ctx.flags.resolution;
+  }
+  if (typeof ctx.flags.aspect === 'string') {
+    if (!['16:9', '9:16'].includes(ctx.flags.aspect)) throw usageError('--aspect must be 16:9 or 9:16');
+    format.aspect_ratio = ctx.flags.aspect;
+  }
+  let input = prompt;
+  if (typeof ctx.flags.image === 'string') {
+    const mime = INPUT_IMAGES[ctx.flags.image.split('.').at(-1).toLowerCase()];
+    if (!mime) throw usageError('--image must be a png, jpg or webp file');
+    let bytes;
+    try {
+      bytes = await readFile(ctx.flags.image);
+    } catch {
+      throw usageError(`cannot read ${ctx.flags.image}`);
+    }
+    input = [{ type: 'image', mime_type: mime, data: bytes.toString('base64') }, { type: 'text', text: prompt }];
+  }
+  await createMedia(ctx, { kind: 'video', model: typeof ctx.flags.model === 'string' ? ctx.flags.model : DEFAULT_VIDEO_MODEL, input, format });
+}
+
+async function music(ctx) {
+  await createMedia(ctx, { kind: 'music', model: typeof ctx.flags.model === 'string' ? ctx.flags.model : DEFAULT_MUSIC_MODEL, input: mediaPrompt(ctx) });
+}
+
 /**
  * One smoke request. Router-level failures (wrong password, blocked source, router unreachable
  * or redirecting) abort the whole run; anything else, including a connection that breaks after
@@ -682,7 +781,7 @@ export const COMMANDS = {
     run: ask,
   },
   image: {
-    summary: 'Generate images with an OpenAI gpt-image model and save them as files',
+    summary: 'Generate images with an OpenAI or Gemini image model and save them as files',
     usage: 'image [-m MODEL] [-n N] [--size WxH] [--quality Q] [--format png|jpeg|webp] [-o PREFIX] PROMPT...',
     synopsis: 'image PROMPT...',
     description:
@@ -691,7 +790,7 @@ export const COMMANDS = {
       'the router returns jpeg at compression 80 and may lower -n to keep the response under 4.5 MB.\n' +
       `Default model: ${DEFAULT_IMAGE_MODEL}. With --json the file names, usage and cost are printed.`,
     flags: {
-      model: { type: 'string', short: 'm', value: 'MODEL', help: `gpt-image model (default ${DEFAULT_IMAGE_MODEL})` },
+      model: { type: 'string', short: 'm', value: 'MODEL', help: `gpt-image or Gemini image model (default ${DEFAULT_IMAGE_MODEL})` },
       n: { type: 'string', short: 'n', value: 'N', help: 'Number of images, 1-10' },
       size: { type: 'string', value: 'WxH', help: 'Image size, e.g. 1024x1024 (default auto)' },
       quality: { type: 'string', value: 'Q', help: 'low, medium, high or auto' },
@@ -700,6 +799,38 @@ export const COMMANDS = {
     },
     examples: ['mrouter image "a lighthouse at dusk"', 'mrouter image -m gpt-image-2 -n 2 --size 1536x1024 -o dusk "a lighthouse at dusk"'],
     run: image,
+  },
+  video: {
+    summary: 'Generate a video with Gemini Omni and save it as a file',
+    usage: 'video [-m MODEL] [--duration S] [--resolution R] [--aspect W:H] [--image FILE] [-o PREFIX] PROMPT...',
+    synopsis: 'video PROMPT...',
+    description:
+      'Sends POST /v1/interactions, waits for the file and writes PREFIX.mp4 (existing files are never\n' +
+      `overwritten). Default: ${DEFAULT_VIDEO_MODEL}, ${DEFAULT_VIDEO_SECONDS} seconds at 720p, about $0.35. Needs a Gemini key with billing.`,
+    flags: {
+      model: { type: 'string', short: 'm', value: 'MODEL', help: `Gemini video model (default ${DEFAULT_VIDEO_MODEL})` },
+      duration: { type: 'string', value: 'S', help: `Length in seconds, 3-15 (default ${DEFAULT_VIDEO_SECONDS})` },
+      resolution: { type: 'string', value: 'R', help: '360p, 720p, 1080p or 4k (default 720p)' },
+      aspect: { type: 'string', value: 'W:H', help: '16:9 or 9:16' },
+      image: { type: 'string', value: 'FILE', help: 'Start from a png, jpg or webp image' },
+      out: { type: 'string', short: 'o', value: 'PREFIX', help: 'File name without extension (default video)' },
+    },
+    examples: ['mrouter video "a paper boat on a calm lake"', 'mrouter video --duration 10 --aspect 9:16 --image boat.png -o boat "the boat drifts away"'],
+    run: video,
+  },
+  music: {
+    summary: 'Generate a song with Lyria and save it as a file',
+    usage: 'music [-m MODEL] [-o PREFIX] PROMPT...',
+    synopsis: 'music PROMPT...',
+    description:
+      'Sends POST /v1/interactions and writes PREFIX.mp3 (existing files are never overwritten). Say the\n' +
+      `length, style and lyrics in the prompt. Default: ${DEFAULT_MUSIC_MODEL}, $0.10 per song. Needs a Gemini key with billing.`,
+    flags: {
+      model: { type: 'string', short: 'm', value: 'MODEL', help: `Lyria model (default ${DEFAULT_MUSIC_MODEL})` },
+      out: { type: 'string', short: 'o', value: 'PREFIX', help: 'File name without extension (default music)' },
+    },
+    examples: ['mrouter music "a 60-second calm piano piece, instrumental"'],
+    run: music,
   },
   test: {
     summary: 'One non-streaming and one streaming request per provider',

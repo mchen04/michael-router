@@ -92,6 +92,49 @@ function prepareImages(body) {
   return { payload: JSON.stringify(request), adjusted };
 }
 
+const ASPECT_RATIOS = ['1:1', '1:4', '4:1', '2:3', '3:2', '3:4', '4:3', '4:5', '5:4', '9:16', '16:9', '21:9'];
+const IMAGE_SIZES = ['1K', '2K', '4K', '8K'];
+const GEMINI_IMAGE_FIELDS = new Set(['model', 'prompt', 'n', 'size', 'output_format', 'background', 'aspect_ratio', 'image_size', 'response_format', 'stream', 'user']);
+
+function nearestRatio(width, height) {
+  const distance = (ratio) => {
+    const [w, h] = ratio.split(':').map(Number);
+    return Math.abs(Math.log((width / height) / (w / h)));
+  };
+  return ASPECT_RATIOS.reduce((best, ratio) => (distance(ratio) < distance(best) ? ratio : best));
+}
+
+function prepareGeminiImages(body) {
+  const adjusted = [];
+  const format = { type: 'image' };
+  const transparent = body.background === 'transparent';
+  const wanted = body.output_format ?? (transparent ? 'png' : 'jpeg');
+  const output = transparent || wanted === 'png' ? 'png' : 'jpeg';
+  format.mime_type = `image/${output}`;
+  if (body.output_format !== output) adjusted.push(`output_format=${output}`);
+  if (['opaque', 'transparent'].includes(body.background)) format.background = body.background;
+  const size = String(body.size ?? 'auto');
+  const pixels = /^(\d{1,5})x(\d{1,5})$/.exec(size);
+  if (IMAGE_SIZES.includes(size)) format.image_size = size;
+  else if (pixels && Number(pixels[1]) > 0 && Number(pixels[2]) > 0) {
+    const [width, height] = [Number(pixels[1]), Number(pixels[2])];
+    const edge = Math.max(width, height);
+    format.aspect_ratio = nearestRatio(width, height);
+    format.image_size = edge <= 1536 ? '1K' : edge <= 3072 ? '2K' : edge <= 6144 ? '4K' : '8K';
+    adjusted.push(`aspect_ratio=${format.aspect_ratio}`, `image_size=${format.image_size}`);
+  } else if (size !== 'auto') {
+    throw new GatewayError(400, 'invalid_parameter', 'size must be auto, WIDTHxHEIGHT, 1K, 2K, 4K or 8K for Gemini image models.');
+  }
+  if (typeof body.aspect_ratio === 'string') format.aspect_ratio = body.aspect_ratio;
+  if (typeof body.image_size === 'string') format.image_size = body.image_size;
+  if (body.n !== undefined && body.n !== 1) adjusted.push('n=1');
+  return {
+    payload: JSON.stringify({ model: body.model, input: body.prompt, store: false, response_format: format }),
+    adjusted,
+    dropped: Object.keys(body).filter((name) => !GEMINI_IMAGE_FIELDS.has(name)),
+  };
+}
+
 function defaultEffort(body, native = false) {
   return native || Object.hasOwn(body, 'reasoning_effort') ? body : { ...body, reasoning_effort: 'medium' };
 }
@@ -109,6 +152,7 @@ export const gemini = {
     return prepareChat(request, request === body ? bytes : JSON.stringify(request));
   },
   usage: geminiUsage,
+  prepareImages: prepareGeminiImages,
 };
 
 export const openai = {

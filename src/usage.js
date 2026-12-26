@@ -169,6 +169,28 @@ export function normalizeImageUsage(u, images) {
   };
 }
 
+const outputBlocks = (body) => (Array.isArray(body?.steps) ? body.steps : []).filter((step) => step?.type === 'model_output').flatMap((step) => (Array.isArray(step.content) ? step.content : []));
+
+export const mediaBlocks = (body, type) => outputBlocks(body).filter((block) => block?.type === type && (typeof block.data === 'string' || typeof block.uri === 'string'));
+
+const outputText = (list) => (Array.isArray(list) ? list : []).reduce((sum, item) => sum + (item?.modality === 'text' ? count(item.tokens) : 0), 0);
+
+export function normalizeInteractionUsage(body) {
+  const u = body?.usage;
+  if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
+  const thought = count(u.total_thought_tokens);
+  return {
+    prompt_tokens: count(u.total_input_tokens) + count(u.total_tool_use_tokens),
+    completion_tokens: count(u.total_output_tokens) + thought,
+    cached_tokens: count(u.total_cached_tokens),
+    cache_write_tokens: 0,
+    reasoning_tokens: thought,
+    text_output_tokens: outputText(u.output_tokens_by_modality) + thought,
+    images: mediaBlocks(body, 'image').length,
+    songs: mediaBlocks(body, 'audio').length > 0 ? 1 : 0,
+  };
+}
+
 export function normalizeDecisionUsage(u) {
   if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
   const o = /** @type {Record<string, any>} */ (u);

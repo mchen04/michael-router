@@ -7,12 +7,12 @@ import { INCLUDED_MODELS } from './routing.js';
 
 /**
  * @typedef {{input: number | null, output: number | null, cache_read: number | null, cache_write: number | null,
- *   image_input?: number | null, text_output?: number | null}} Prices
+ *   image_input?: number | null, text_output?: number | null, per_song?: number}} Prices
  * @typedef {Prices & {provider: string, priced?: boolean, assumed?: string[], valid_until?: string,
  *   tiers?: (Prices & {above_prompt_tokens: number})[], context_length: number | null, max_output: number | null,
  *   sampling?: boolean, reasoning_effort?: boolean}} PriceEntry
  * @typedef {{prompt_tokens: number, completion_tokens: number, cached_tokens: number, cache_write_tokens: number,
- *   reasoning_tokens: number, image_input_tokens?: number, text_output_tokens?: number, images?: number, cost?: number}} Usage
+ *   reasoning_tokens: number, image_input_tokens?: number, text_output_tokens?: number, images?: number, songs?: number, cost?: number}} Usage
  *   normalized usage; prompt_tokens includes cached, cache-write and image input tokens, completion_tokens includes text output tokens
  */
 
@@ -69,9 +69,10 @@ export function costOf(provider, model, usage, nowMs) {
   }
   const entry = priceEntry(provider, model, nowMs);
   if (!entry) return { status: 'unknown', nusd: 0 };
+  if (typeof entry.per_song === 'number') return { status: 'estimated', nusd: Math.round((usage.songs ?? 0) * entry.per_song * 1e9) };
   const prices = pricesFor(entry, usage.prompt_tokens);
   const imageInput = usage.image_input_tokens ?? 0;
-  const textOutput = usage.text_output_tokens ?? 0;
+  const textOutput = Object.hasOwn(entry, 'text_output') ? usage.text_output_tokens ?? 0 : 0;
   const uncached = Math.max(usage.prompt_tokens - usage.cached_tokens - usage.cache_write_tokens - imageInput, 0);
   /** @type {[number, number | null | undefined][]} */
   const parts = [

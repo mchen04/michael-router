@@ -19,7 +19,9 @@ The interfaces are specified in `DESIGN.md`; security reasoning is in `SECURITY.
 | Method and path | Purpose |
 |-----------------|---------|
 | `POST /v1/chat/completions` | OpenAI Chat Completions, streaming and non-streaming |
-| `POST /v1/images/generations` | OpenAI Images API, `gpt-image-*` models only, non-streaming (§3.3) |
+| `POST /v1/images/generations` | OpenAI Images API for `gpt-image-*` and Gemini image models, non-streaming (§3.3) |
+| `POST /v1/interactions` | Gemini Interactions API: video, music and images, non-streaming (§3.4) |
+| `GET /v1/files/{id}`, `GET /v1/files/{id}/content` | State and download of a generated Gemini file (§3.4) |
 | `GET /v1/models` | Known models of the configured providers |
 | `GET /control/health` | Version, region, instance, store kind, latency and schema version, which providers are configured (below) |
 | `GET /control/keys` | `[{provider, configured, source: "store"\|"env"\|"none", updated_at}]` (never key values) |
@@ -333,7 +335,8 @@ off for tool loops, or use the Anthropic Messages API directly when you need bot
 It shares authentication, limits, events, redaction, error mapping and the fallback key (§3.1.1) with chat.
 
 - `model` must start with `gpt-image-`, for example `gpt-image-2.5-sunburst`, `gpt-image-2` or
-  `gpt-image-1-mini`. Any other name returns 400 `model_not_routable` before an upstream call.
+  `gpt-image-1-mini`, or be a Gemini image model (below). Any other name returns 400
+  `model_not_routable` before an upstream call.
 - `stream: true` returns 400 `unsupported_parameter`.
 - Vercel caps a function response at 4.5 MB, and images come back as base64. So the router adjusts
   the body before forwarding:
@@ -350,6 +353,41 @@ It shares authentication, limits, events, redaction, error mapping and the fallb
   `data[].b64_json` values written in strict base64.
 - Usage maps `input_tokens` to `prompt_tokens` and `output_tokens` to `completion_tokens`, and counts
   the images returned in `images` (§5.2).
+
+Gemini image models are `gemini-nano-banana-*` and names ending in `-image` or `-image-preview`.
+The router translates the body to the Gemini Interactions API and returns the same OpenAI shape:
+
+- `size` takes `auto`, `1K`, `2K`, `4K`, `8K` or `WIDTHxHEIGHT`, which becomes the nearest aspect
+  ratio and size step. `aspect_ratio` and `image_size` set them directly. The model decides which
+  sizes it accepts.
+- The output is jpeg, or png when asked for or when `background` is `transparent`. `n` is always 1.
+- `x-router-adjusted-params` names changed fields and `x-router-dropped-params` ignored ones.
+- A reply without an image returns 502 `no_image_returned`.
+- The response limit is 16 MiB instead of 4.5 MB.
+
+### 3.4 Video, music and other Gemini interactions
+
+`POST /v1/interactions` forwards the body to Google's
+[Interactions API](https://ai.google.dev/gemini-api/docs/interactions-overview) with the router's
+Gemini key. `model` must start with `gemini-` or `lyria-`. Recommended: `gemini-omni-1.2-flash` for
+video, `lyria-4` for music and `gemini-nano-banana-3` for images. Google offers none of these on its
+free tier: the Gemini key needs billing.
+
+```sh
+printf 'Authorization: Bearer %s\n' "$OPENAI_API_KEY" |
+  curl -sS "$OPENAI_BASE_URL/interactions" -H @- -H 'Content-Type: application/json' \
+  -d '{"model":"gemini-omni-1.2-flash","input":"a paper boat on a calm lake",
+       "response_format":{"type":"video","delivery":"uri","duration":"5s","resolution":"720p"}}'
+```
+
+- Generated media is in `steps[]` with type `model_output`, as base64 `data` or as a `uri`.
+- Use `"delivery": "uri"` for video. The `uri` contains `files/{id}`. Poll `GET /v1/files/{id}`
+  until `state` is `ACTIVE`, then download `GET /v1/files/{id}/content`.
+- `stream`, `background`, `agent`, `agent_config`, `environment` and `webhook_config` return 400
+  `unsupported_parameter`. The request limit is 4 MiB and the response limit 16 MiB.
+- Google stores interactions by default. Send `"store": false` to opt out.
+- Songs are priced per request at `per_song`; other media by tokens (§5.2).
+- An unknown file returns 404 `file_not_found`.
 
 ## 4. Streaming
 
@@ -510,7 +548,9 @@ messages are kept but scrubbed of anything key-like and truncated to 1000 charac
 | 429 | `provider_rate_limited` | upstream 429 (the provider's `Retry-After` is passed on) | after `Retry-After` |
 | same as upstream | provider's code or type, else `provider_error` | any other upstream 4xx or 5xx (including 529), or a 2xx error body | 4xx no; 5xx/529 yes, with backoff |
 | 502 | `provider_error` | the provider answered with something unusable (unreadable body, no event stream for a stream) | yes |
-| 502 | `response_too_large` | images: the response would exceed Vercel's 4.5 MB limit; usage is recorded (§3.3) | no: fewer or smaller images, jpeg or webp |
+| 404 | `file_not_found` | Gemini has no such file for the router's keys (§3.4) | no |
+| 502 | `no_image_returned` | a Gemini image model answered without an image, often a safety block; usage is recorded (§3.3) | no: change the prompt |
+| 502 | `response_too_large` | images and interactions: the response would exceed 4.5 MB, or 16 MiB for Gemini media; usage is recorded (§3.3) | no: fewer or smaller images, jpeg or webp |
 | 502 | `upstream_unreachable` | connection failed, or the provider redirected | yes, with backoff |
 | 504 | `upstream_timeout` | no complete response within 295 s | maybe: the provider may have done (and billed) the work |
 

@@ -7,6 +7,8 @@ export const INCLUDED_MODELS = Object.freeze({
   'deepseek-v4.1-flash': 'morph-dsv41flash',
 });
 
+const GEMINI_IMAGE_MODEL = /^gemini-(?:nano-banana-[a-z0-9.-]+|[a-z0-9.-]+-image(?:-preview)?)$/;
+
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 
 const RULES =
@@ -52,14 +54,19 @@ export function routeModel(name) {
 
 /**
  * @param {unknown} name
- * @returns {{provider: 'openai', model: string}}
+ * @returns {{provider: 'openai' | 'gemini', model: string}}
  */
 export function routeImageModel(name) {
   const model = validModel(name);
-  if (!model.startsWith('gpt-image-')) {
-    throw new GatewayError(400, 'model_not_routable', `Model "${model}" cannot generate images. Image generation accepts only OpenAI models starting with "gpt-image-".`);
-  }
-  return { provider: 'openai', model };
+  if (model.startsWith('gpt-image-')) return { provider: 'openai', model };
+  if (GEMINI_IMAGE_MODEL.test(model)) return { provider: 'gemini', model };
+  throw new GatewayError(400, 'model_not_routable', `Model "${model}" cannot generate images. Image generation accepts OpenAI models starting with "gpt-image-" and Gemini image models such as "gemini-nano-banana-3".`);
+}
+
+export function routeMediaModel(name) {
+  const model = validModel(name);
+  if (/^(?:gemini|lyria)-/.test(model) && !model.includes('/')) return { provider: 'gemini', model };
+  throw new GatewayError(400, 'model_not_routable', `Model "${model}" cannot run interactions. Interactions accept only Google models starting with "gemini-" or "lyria-".`);
 }
 
 export function routeDecisionModel(name) {
