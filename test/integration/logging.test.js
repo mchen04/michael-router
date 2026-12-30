@@ -33,10 +33,13 @@ let hash;
 
 before(async () => {
   hash = await passwordHash();
-  [cluster, providers] = await Promise.all([startPostgres(), startFakeProviders()]);
+  // Start Postgres before the fake-providers HTTP server so a startPostgres() failure
+  // never leaves an unassigned listener holding the test process open.
+  cluster = await startPostgres();
   dbUrl = await cluster.createDatabase('logging', { password: DB_PASSWORD });
   await migrate(dbUrl);
-  [dev, plain] = await Promise.all([
+  providers = await startFakeProviders();
+  const [devResult, plainResult] = await Promise.allSettled([
     startDevServer(
       {
         ROUTER_PASSWORD_HASH: hash,
@@ -51,9 +54,13 @@ before(async () => {
     ),
     startDevServer({ ROUTER_ADMIN_PASSWORD_HASH: '', ROUTER_ADMIN_PASSWORD: PLAIN_PASSWORD, ROUTER_PASSWORD: 'shared-friend-SENTINEL-password', ROUTER_SECRET, ROUTER_STORE: 'memory', ...ENV_KEYS, ...providers.env }),
   ]);
+  if (devResult.status === 'fulfilled') dev = devResult.value;
+  if (plainResult.status === 'fulfilled') plain = plainResult.value;
+  if (devResult.status === 'rejected') throw devResult.reason;
+  if (plainResult.status === 'rejected') throw plainResult.reason;
 });
 after(async () => {
-  await Promise.all([dev?.stop(), plain?.stop(), providers?.close()]);
+  await Promise.allSettled([dev?.stop(), plain?.stop(), providers?.close()]);
   await cluster?.stop();
 });
 
