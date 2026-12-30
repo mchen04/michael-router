@@ -29,6 +29,40 @@ test('Claude Fable 5.2 uses its request limits, sampling rules, price and model 
   });
 });
 
+test('gpt-6.2-sol uses official OpenAI Standard short and long rates, including 30m cache writes, and appears in /v1/models', () => {
+  // Official OpenAI Standard rates per 1M tokens: <=272k Short ($2 input, $0.10 cached, $2.50 30m write, $10 output);
+  // >272k Long ($4 input, $0.20 cached, $5 30m write, $15 output).
+  const model = 'gpt-6.2-sol';
+  const shortCall = usage({ prompt_tokens: 100000, cached_tokens: 40000, cache_write_tokens: 20000, completion_tokens: 10000 });
+  assert.deepEqual(costOf('openai', model, shortCall, NOW), { status: 'estimated', nusd: 234_000_000 });
+
+  const atThreshold = usage({ prompt_tokens: 272000, cached_tokens: 2000, cache_write_tokens: 10000, completion_tokens: 1000 });
+  assert.deepEqual(costOf('openai', model, atThreshold, NOW), { status: 'estimated', nusd: 555_200_000 });
+
+  const aboveThreshold = usage({ prompt_tokens: 272001, cached_tokens: 2000, cache_write_tokens: 10000, completion_tokens: 1000 });
+  assert.deepEqual(costOf('openai', model, aboveThreshold, NOW), { status: 'estimated', nusd: 1_105_404_000 });
+
+  const metrics = Object.fromEntries(
+    usageEntries({ provider: 'openai', model, nowMs: NOW, error: false, billable: true, usage: shortCall, usageFinal: true }).map((e) => [e.metric, e.value]),
+  );
+  assert.deepEqual(metrics, {
+    requests: 1,
+    prompt_tokens: 100000,
+    completion_tokens: 10000,
+    cached_tokens: 40000,
+    cache_write_tokens: 20000,
+    cost_nusd: 234_000_000,
+    cost_estimated: 1,
+  });
+
+  assert.deepEqual(modelList((provider) => provider === 'openai').find((entry) => entry.id === model), {
+    id: model,
+    object: 'model',
+    created: 0,
+    owned_by: 'openai',
+  });
+});
+
 test('pricing.json: dated, sourced per provider, every entry well-formed; smoke models are listed', () => {
   assert.match(PRICING.updated, /^\d{4}-\d{2}-\d{2}$/);
   assert.deepEqual(Object.keys(PRICING.sources).sort(), ['claude', 'gemini', 'included', 'openai', 'openrouter']);

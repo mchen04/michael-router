@@ -1,11 +1,11 @@
 {
-  "updated": "2026-12-25",
+  "updated": "2026-12-29",
   "units": "USD per 1M tokens",
   "sources": {
     "claude": "https://platform.claude.com/docs/en/about-claude/pricing (Sonnet 5.6 and 5.5 checked 2026-12-25, others as of 2026-11-10)",
     "gemini": "https://ai.google.dev/gemini-api/docs/pricing (fetched 2026-12-25)",
     "openrouter": "provider-reported usage.cost",
-    "openai": "https://developers.openai.com/api/docs/pricing (Standard prices, including image generation, fetched 2026-10-29)",
+    "openai": "https://developers.openai.com/api/docs/pricing (Standard prices, gpt-6.2-sol checked 2026-12-29, others including image generation fetched 2026-10-29)",
     "included": "included models: zero marginal cost under a separate subscription plan, unmetered, still subject to the upstream provider's rate and capacity limits"
   },
   "defaults": {
@@ -383,6 +383,24 @@
       "priced": false,
       "context_length": null,
       "max_output": null
+    },
+    "gpt-6.2-sol": {
+      "provider": "openai",
+      "input": 2,
+      "output": 10,
+      "cache_read": 0.1,
+      "cache_write": 2.5,
+      "context_length": null,
+      "max_output": null,
+      "tiers": [
+        {
+          "above_prompt_tokens": 272000,
+          "input": 4,
+          "output": 15.0,
+          "cache_read": 0.2,
+          "cache_write": 5.0
+        }
+      ]
     },
     "gpt-6.1-sol": {
       "provider": "openai",
