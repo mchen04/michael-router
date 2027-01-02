@@ -38,15 +38,61 @@ export const SECURITY_HEADERS = (() => {
   return out;
 })();
 
+const LOOPBACK_OR_WILDCARD = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1', '0.0.0.0', '::']);
+
+/**
+ * Build the set of trusted local Host header values for a bound listening address.
+ * Never trusts an arbitrary Host header from the client.
+ * @param {import('node:net').AddressInfo} address
+ * @returns {{ defaultOrigin: string, trustedHosts: Set<string> }}
+ */
+function localOriginPolicy(address) {
+  const shownHost = address.family === 'IPv6' ? `[${address.address}]` : address.address;
+  const defaultOrigin = new URL(`http://${shownHost}:${address.port}`).origin;
+  const trustedHosts = new Set([`${shownHost}:${address.port}`.toLowerCase()]);
+  if (address.port === 80) trustedHosts.add(shownHost.toLowerCase());
+  if (LOOPBACK_OR_WILDCARD.has(address.address.toLowerCase())) {
+    for (const h of ['127.0.0.1', '[::1]', 'localhost']) {
+      trustedHosts.add(`${h}:${address.port}`);
+      if (address.port === 80) trustedHosts.add(h);
+    }
+  }
+  return { defaultOrigin, trustedHosts };
+}
+
+/**
+ * Parse a Node request target once against the server's trusted local origin, rejecting
+ * protocol-relative targets, path backslashes, control characters, and any origin mismatch.
+ * @param {http.IncomingMessage} req
+ * @param {{ defaultOrigin: string, trustedHosts: Set<string> }} policy
+ * @returns {URL | null}
+ */
+function parseRequestUrl(req, policy) {
+  const raw = req.url;
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//')) return null;
+  if (/[\x00-\x1f\x7f]/.test(raw) || raw.split(/[?#]/, 1)[0].includes('\\')) return null;
+  const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim().toLowerCase() : '';
+  const baseOrigin = rawHost && policy.trustedHosts.has(rawHost) ? new URL(`http://${rawHost}`).origin : policy.defaultOrigin;
+  let url;
+  try {
+    url = new URL(raw, baseOrigin);
+  } catch {
+    return null;
+  }
+  if (url.origin !== baseOrigin || !url.pathname.startsWith('/')) return null;
+  return url;
+}
+
 /**
  * @param {http.IncomingMessage} req
+ * @param {URL} url
  * @param {AbortSignal} signal
  */
-function toWebRequest(req, signal) {
+function toWebRequest(req, url, signal) {
   const headers = new Headers();
   for (let i = 0; i < req.rawHeaders.length; i += 2) headers.append(req.rawHeaders[i], req.rawHeaders[i + 1]);
   const hasBody = req.method !== 'GET' && req.method !== 'HEAD';
-  return new Request(new URL(/** @type {string} */ (req.url), 'http://localhost'), {
+  return new Request(url, {
     method: req.method,
     headers,
     body: hasBody ? /** @type {ReadableStream} */ (Readable.toWeb(req)) : undefined,
@@ -116,12 +162,12 @@ function sendText(res, status, text, extra = {}) {
   res.end(text);
 }
 
-/** @param {http.IncomingMessage} req @param {http.ServerResponse} res */
-async function serveStatic(req, res) {
+/** @param {http.IncomingMessage} req @param {http.ServerResponse} res @param {URL} url */
+async function serveStatic(req, res, url) {
   if (req.method !== 'GET' && req.method !== 'HEAD') return sendText(res, 405, 'Method not allowed\n', { allow: 'GET, HEAD' });
   let file;
   try {
-    file = path.join(PUBLIC_DIR, decodeURIComponent(new URL(/** @type {string} */ (req.url), 'http://localhost').pathname));
+    file = path.join(PUBLIC_DIR, decodeURIComponent(url.pathname));
   } catch {
     return sendText(res, 400, 'Bad request\n');
   }
@@ -153,15 +199,18 @@ export async function startDevServer({ port = 8787, host = '127.0.0.1', env = pr
   };
   const handle = handler ?? createHandler({ env, waitUntil, upstreamTimeoutMs });
 
+  /** @type {{ defaultOrigin: string, trustedHosts: Set<string> }} */
+  let originPolicy = { defaultOrigin: 'http://localhost', trustedHosts: new Set() };
   const server = http.createServer(async (req, res) => {
     try {
-      if (!req.url?.startsWith('/')) return sendText(res, 400, 'Bad request\n');
-      if (!isProtected(new URL(req.url, 'http://localhost'))) return await serveStatic(req, res);
+      const url = parseRequestUrl(req, originPolicy);
+      if (!url) return sendText(res, 400, 'Bad request\n');
+      if (!isProtected(url)) return await serveStatic(req, res, url);
       const abort = new AbortController();
       res.on('close', () => {
         if (!res.writableFinished) abort.abort();
       });
-      const request = toWebRequest(req, abort.signal);
+      const request = toWebRequest(req, url, abort.signal);
       const response = await handle(request, { waitUntil, remoteAddress: req.socket.remoteAddress });
       await writeWebResponse(res, response, req.method);
     } catch {
@@ -169,7 +218,12 @@ export async function startDevServer({ port = 8787, host = '127.0.0.1', env = pr
       else res.destroy();
     }
   });
-  await new Promise((resolve) => server.listen(port, host, () => resolve(undefined)));
+  await new Promise((resolve) =>
+    server.listen(port, host, () => {
+      originPolicy = localOriginPolicy(/** @type {import('node:net').AddressInfo} */ (server.address()));
+      resolve(undefined);
+    }),
+  );
   const address = /** @type {import('node:net').AddressInfo} */ (server.address());
   const shownHost = address.family === 'IPv6' ? `[${address.address}]` : address.address;
   return {
