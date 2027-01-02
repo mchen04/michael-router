@@ -97,7 +97,7 @@ export function checkCount(n) {
  *   readUsage: (fromDay: string, toDay: string) => Promise<{day: string, provider: string, model: string, metric: string, value: number}[]>,
  *   readUsageSummary: (fromDay: string, toDay: string) => Promise<{provider: string, model: string, metric: string, value: number}[]>,
  *   appendEvent: (json: string, max: number) => Promise<void>,
- *   listEvents: (max: number) => Promise<string[]>,
+ *   listEvents: (max: number, kind?: string) => Promise<string[]>,
  *   close?: () => Promise<void>,
  * }} Store
  */

@@ -92,12 +92,12 @@ export async function appendEvent(store, event) {
  * @param {{limit?: number, kind?: string}} [options]
  */
 export async function listEvents(store, { limit = 50, kind } = {}) {
-  const raw = await store.listEvents(EVENTS_MAX);
+  const raw = await store.listEvents(limit, kind);
   const events = [];
   for (const line of Array.isArray(raw) ? raw : []) {
     try {
       const e = JSON.parse(line);
-      if (e && typeof e === 'object' && (!kind || e.kind === kind)) events.push(e);
+      if (e && typeof e === 'object' && !Array.isArray(e) && (!kind || e.kind === kind)) events.push(e);
     } catch {
       // skip malformed entries
     }
