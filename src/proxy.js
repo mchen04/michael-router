@@ -14,7 +14,7 @@ import * as claude from './providers/claude.js';
 import { bodyError, createRelay, gemini, openrouter, openai, morph } from './providers/passthrough.js';
 import { createStreamScrubber, scrubMediaData, scrubParsed, scrubReply } from './redact.js';
 import { AUTOMATIC_CHAIN, classifyFallback, cooldownEnd, retryableBilling, routeDecisionModel, routeImageModel, routeModel, usesTools } from './routing.js';
-import { DONE, createSSEParser, serializeJson } from './sse.js';
+import { DONE, SSELimitError, createSSEParser, serializeJson } from './sse.js';
 import { normalizeDecisionUsage, normalizeImageUsage, normalizeResponseUsage, recordUsage } from './usage.js';
 import { VERSION } from './version.js';
 
@@ -26,6 +26,7 @@ export const AUTOMATIC_TIMEOUT_MS = UPSTREAM_TIMEOUT_MS - 10_000;
 const AUTOMATIC_MIN_ATTEMPT_MS = 1000;
 export const VERIFY_TIMEOUT_MS = 10_000;
 export const MAX_RESPONSE_BYTES = 4_500_000;
+export const MAX_UPSTREAM_RESPONSE_BYTES = 16 * 1024 * 1024;
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
 const MESSAGE_MAX = 1000;
 export const USER_AGENT = `michael-router/${VERSION}`;
@@ -281,11 +282,23 @@ async function chatAttempt(ctx, json, bytes, target) {
     const eventStream = /^text\/event-stream\b/i.test(res.headers.get('content-type') ?? '');
     if (up.stream && eventStream && res.body) return relayStream(ctx, target, up, res, deadline, timeoutMs);
 
+    let read;
     try {
-      raw = new Uint8Array(await res.arrayBuffer()); // bytes, not res.text(): pass-through returns them unchanged
+      read = await readBoundedBytes(res, MAX_UPSTREAM_RESPONSE_BYTES);
     } catch (err) {
       return broken(err);
     }
+    if (read.tooLarge) {
+      deadline.clear();
+      return upstreamError(ctx, target, {
+        status: 502,
+        code: 'response_too_large',
+        message: `The ${PROVIDERS[provider].label} response exceeded the ${MAX_UPSTREAM_RESPONSE_BYTES / 1024 / 1024} MiB limit.`,
+        upstreamStatus: res.status,
+        billable: true,
+      });
+    }
+    raw = read.bytes;
     text = DECODER.decode(raw);
     body = parseJson(text);
     const err = bodyError(body);
@@ -354,7 +367,7 @@ export async function imageGenerations(ctx) {
   const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
   const started = performance.now();
   let res;
-  let raw;
+  let rawBytes;
   for (let attempt = 0; attempt < 2; attempt++) {
     ctx.keySlot = attempt + 1;
     const key = attempt === 0 ? ctx.keys[provider].key : ctx.config.providers[provider].fallbackKey;
@@ -384,20 +397,39 @@ export async function imageGenerations(ctx) {
       deadline.clear();
       return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
     }
+    let read;
     try {
-      raw = await res.text();
+      read = await readBoundedBytes(res, MAX_UPSTREAM_RESPONSE_BYTES);
     } catch (err) {
       deadline.clear();
       return failure(ctx, target, err, deadline, timeoutMs);
     }
+    if (read.tooLarge) {
+      deadline.clear();
+      recordUsage(ctx, { provider, model, error: true, billable: true, usage: null, usageFinal: false });
+      throw new GatewayError(
+        502,
+        'response_too_large',
+        `The generated images exceed the ${MAX_RESPONSE_BYTES / 1e6} MB response limit: request fewer images, a smaller size, or output_format "jpeg" or "webp" with a lower output_compression.`,
+      );
+    }
+    rawBytes = read.bytes;
     break;
   }
   deadline.clear();
-  const body = parseJson(raw);
+  const body = parseJson(DECODER.decode(rawBytes));
   if (!isObject(body) || !Array.isArray(body.data)) {
     return upstreamError(ctx, target, { status: 502, code: 'provider_error', message: 'Unreadable response from the OpenAI Images API.', upstreamStatus: res.status, billable: true });
   }
   const usage = normalizeImageUsage(body.usage, body.data.length);
+  if (rawBytes.byteLength > MAX_RESPONSE_BYTES) {
+    recordUsage(ctx, { provider, model, error: true, billable: true, usage, usageFinal: usage !== null });
+    throw new GatewayError(
+      502,
+      'response_too_large',
+      `The generated images exceed the ${MAX_RESPONSE_BYTES / 1e6} MB response limit: request fewer images, a smaller size, or output_format "jpeg" or "webp" with a lower output_compression.`,
+    );
+  }
   const out = scrubImages(body, ctx.redactor.values);
   const tooLarge = Buffer.byteLength(out) > MAX_RESPONSE_BYTES;
   recordUsage(ctx, { provider, model, error: tooLarge, billable: true, usage, usageFinal: usage !== null });
@@ -454,14 +486,24 @@ export async function decisions(ctx) {
       deadline.clear();
       return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
     }
-    let raw;
+    let read;
     try {
-      raw = new Uint8Array(await res.arrayBuffer());
+      read = await readBoundedBytes(res, MAX_UPSTREAM_RESPONSE_BYTES);
     } catch (err) {
       deadline.clear();
       return failure(ctx, target, err, deadline, timeoutMs);
     }
-    text = DECODER.decode(raw);
+    if (read.tooLarge) {
+      deadline.clear();
+      return upstreamError(ctx, target, {
+        status: 502,
+        code: 'response_too_large',
+        message: `The ${PROVIDERS[provider].label} response exceeded the ${MAX_UPSTREAM_RESPONSE_BYTES / 1024 / 1024} MiB limit.`,
+        upstreamStatus: res.status,
+        billable: true,
+      });
+    }
+    text = DECODER.decode(read.bytes);
     body = parseJson(text);
     const err = bodyError(body);
     if (err && !(isObject(body) && Array.isArray(body.answers))) {
@@ -527,14 +569,24 @@ export async function responses(ctx) {
       deadline.clear();
       return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
     }
-    let raw;
+    let read;
     try {
-      raw = new Uint8Array(await res.arrayBuffer());
+      read = await readBoundedBytes(res, MAX_UPSTREAM_RESPONSE_BYTES);
     } catch (err) {
       deadline.clear();
       return failure(ctx, target, err, deadline, timeoutMs);
     }
-    text = DECODER.decode(raw);
+    if (read.tooLarge) {
+      deadline.clear();
+      return upstreamError(ctx, target, {
+        status: 502,
+        code: 'response_too_large',
+        message: `The ${PROVIDERS[provider].label} response exceeded the ${MAX_UPSTREAM_RESPONSE_BYTES / 1024 / 1024} MiB limit.`,
+        upstreamStatus: res.status,
+        billable: true,
+      });
+    }
+    text = DECODER.decode(read.bytes);
     body = parseJson(text);
     const err = bodyError(body);
     if (err && !(isObject(body) && Array.isArray(body.output))) {
@@ -594,23 +646,70 @@ export function upstreamDeadline(clientSignal, timeoutMs) {
   return deadline;
 }
 
-/** Read at most `max` bytes of a response body as text. @param {Response} res @param {number} max */
-export async function readText(res, max) {
-  if (!res.body) return '';
+/**
+ * Read a response body up to `maxBytes` bytes, cancelling immediately if an uncompressed
+ * Content-Length or streamed bytes exceed `maxBytes`.
+ * @param {Response} res @param {number} maxBytes
+ * @returns {Promise<{bytes: Uint8Array, tooLarge: boolean}>}
+ */
+export async function readBoundedBytes(res, maxBytes) {
+  const encoding = res.headers.get('content-encoding');
+  const declared = res.headers.get('content-length');
+  if (!encoding && declared && /^\d{1,15}$/.test(declared) && Number(declared) > maxBytes) {
+    await res.body?.cancel().catch(() => {});
+    return { bytes: new Uint8Array(0), tooLarge: true };
+  }
+  if (!res.body) return { bytes: new Uint8Array(0), tooLarge: false };
   const reader = res.body.getReader();
+  /** @type {Uint8Array[]} */
   const chunks = [];
   let size = 0;
-  for (;;) {
-    const { done, value } = await reader.read();
-    if (done) break;
-    chunks.push(value);
-    size += value.byteLength;
-    if (size >= max) {
-      await reader.cancel().catch(() => {});
-      break;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      size += value.byteLength;
+      if (size > maxBytes) {
+        await reader.cancel().catch(() => {});
+        return { bytes: new Uint8Array(0), tooLarge: true };
+      }
+      chunks.push(value);
     }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
   }
-  return DECODER.decode(Buffer.concat(chunks).subarray(0, max));
+  if (size === 0) return { bytes: new Uint8Array(0), tooLarge: false };
+  return { bytes: chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size), tooLarge: false };
+}
+
+/** Read at most `max` bytes of a response body as text. @param {Response} res @param {number} max */
+export async function readText(res, max) {
+  if (!res.body || max <= 0) return '';
+  const reader = res.body.getReader();
+  /** @type {Uint8Array[]} */
+  const chunks = [];
+  let size = 0;
+  try {
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      const remaining = max - size;
+      if (value.byteLength >= remaining) {
+        chunks.push(value.subarray(0, remaining));
+        size = max;
+        await reader.cancel().catch(() => {});
+        break;
+      }
+      chunks.push(value);
+      size += value.byteLength;
+    }
+  } catch (err) {
+    await reader.cancel().catch(() => {});
+    throw err;
+  }
+  if (size === 0) return '';
+  return DECODER.decode(chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, size));
 }
 
 /**
@@ -794,8 +893,12 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
               return controller.enqueue(ENCODER.encode(payload));
             }
           }
-        } catch {
+        } catch (err) {
           if (ctx.request.signal.aborted) return end(controller, '', { kind: 'aborted' });
+          if (err instanceof SSELimitError) {
+            const e = errorChunk('response_too_large', `The ${PROVIDERS[provider].label} stream event exceeded the size limit.`);
+            return end(controller, scrubber.end() + e.text, { kind: 'error', code: e.code, message: e.message });
+          }
           if (target.automatic && !committed) target.failure = { reason: classifyFallback({ network: true }), retryAfter: res.headers.get('retry-after') };
           const e = deadline.timedOut ? timeoutChunk() : errorChunk('upstream_stream_incomplete', `The ${PROVIDERS[provider].label} stream broke before it completed.`);
           end(controller, scrubber.end() + e.text, { kind: 'error', code: e.code, message: e.message });

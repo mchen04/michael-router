@@ -7,13 +7,26 @@
 // relay-oriented differences: comments are reported (in order) instead of being dropped, and at
 // end of input a final event that lacks only its terminating blank line is still dispatched.
 
+import { Buffer } from 'node:buffer';
+
 /**
  * @typedef {{data: string, event?: string, id?: string, retry?: number}} SSEEvent
  * @typedef {{comment: string}} SSEComment
  * @typedef {SSEEvent | SSEComment} SSEItem
  */
 
-export function createSSEParser() {
+export const MAX_SSE_EVENT_BYTES = 4 * 1024 * 1024;
+
+export class SSELimitError extends Error {
+  /** @param {string} [message] */
+  constructor(message = 'SSE event exceeded size limit') {
+    super(message);
+    this.name = 'SSELimitError';
+  }
+}
+
+/** @param {{maxEventBytes?: number}} [options] */
+export function createSSEParser({ maxEventBytes = MAX_SSE_EVENT_BYTES } = {}) {
   const decoder = new TextDecoder('utf-8');
   let buffer = '';
   let started = false;
@@ -26,6 +39,14 @@ export function createSSEParser() {
   let id;
   /** @type {number | undefined} */
   let retry;
+  let eventBytes = 0;
+
+  function reset() {
+    buffer = '';
+    data = [];
+    event = id = retry = undefined;
+    eventBytes = 0;
+  }
 
   /** @param {SSEItem[]} out */
   function dispatch(out) {
@@ -39,12 +60,23 @@ export function createSSEParser() {
     }
     data = [];
     event = id = retry = undefined;
+    eventBytes = 0;
   }
 
   /** @param {string} line @param {SSEItem[]} out */
   function processLine(line, out) {
     if (line === '') return dispatch(out);
+    const lineBytes = Buffer.byteLength(line);
+    if (lineBytes > maxEventBytes) {
+      reset();
+      throw new SSELimitError();
+    }
     if (line[0] === ':') return void out.push({ comment: line.slice(1) });
+    eventBytes += lineBytes + (eventBytes > 0 ? 1 : 0);
+    if (eventBytes > maxEventBytes) {
+      reset();
+      throw new SSELimitError();
+    }
     const colon = line.indexOf(':');
     const field = colon === -1 ? line : line.slice(0, colon);
     let value = colon === -1 ? '' : line.slice(colon + 1);
@@ -91,6 +123,13 @@ export function createSSEParser() {
     }
     if (pos === buffer.length) buffer = '';
     else if (pos > 0) buffer = buffer.slice(pos);
+    if (buffer) {
+      const tailBytes = Buffer.byteLength(buffer);
+      if (tailBytes > maxEventBytes || (buffer[0] !== ':' && eventBytes + tailBytes > maxEventBytes)) {
+        reset();
+        throw new SSELimitError();
+      }
+    }
   }
 
   return {
@@ -101,6 +140,15 @@ export function createSSEParser() {
     push(chunk) {
       /** @type {SSEItem[]} */
       const out = [];
+      if (typeof chunk !== 'string' && chunk.byteLength > maxEventBytes) {
+        const cr = chunk.indexOf(0x0d);
+        const lf = chunk.indexOf(0x0a);
+        const firstBreak = cr === -1 ? lf : lf === -1 ? cr : Math.min(cr, lf);
+        if (firstBreak === -1 || firstBreak > maxEventBytes) {
+          reset();
+          throw new SSELimitError();
+        }
+      }
       feed(typeof chunk === 'string' ? chunk : decoder.decode(chunk, { stream: true }), out);
       return out;
     },
