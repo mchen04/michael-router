@@ -25,6 +25,7 @@
 // finish that statement (for example after a lock it waited for is released); the effect is the
 // same as a request that completed, and a precheck slot whose release never comes expires with
 // its 60 s inflight end time.
+import { performance } from 'node:perf_hooks';
 import { neon } from '@neondatabase/serverless';
 import pg from 'pg';
 import {
@@ -99,18 +100,6 @@ const NEW_STRIKES_UNTIL = `CASE WHEN ${STRIKE} THEN $2 + $5 ELSE a.strikes_until
 
 const SQL = Object.freeze({
   ping: 'SELECT max(version) AS version FROM michael_router.schema_migrations',
-
-  authPrecheckNoKeys: `INSERT INTO michael_router.auth_sources AS a (source, inflight, inflight_until_ms, expires_ms)
-VALUES ($1, 1, $2::bigint + $3::bigint, $2 + $3)
-ON CONFLICT (source) DO UPDATE SET
-  inflight = CASE WHEN a.inflight_until_ms > $2 THEN a.inflight + 1 ELSE 1 END,
-  inflight_until_ms = $2 + $3,
-  expires_ms = GREATEST(a.expires_ms, $2 + $3)
-RETURNING
-  CASE WHEN a.block_until_ms > $2 THEN a.block_until_ms END AS block_until_ms,
-  CASE WHEN a.wait_until_ms > $2 THEN a.wait_until_ms END AS wait_until_ms,
-  CASE WHEN a.failures_until_ms > $2 THEN a.failures ELSE 0 END AS failures,
-  a.inflight`,
 
   authPrecheck: `WITH s AS (
   INSERT INTO michael_router.auth_sources AS a (source, inflight, inflight_until_ms, expires_ms)
@@ -306,10 +295,11 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
 
   /** @param {string} sql @param {unknown[]} params */
   const query = (sql, params) => run((client) => client.query(sql, params));
-  const KEYS_CACHE_TTL_MS = 15_000;
   const COOLDOWN_CACHE_TTL_MS = 10_000;
-  let keysCache = null;
+  /** @type {Map<string, {value: {untilMs: number, reason: string} | null, cachedAt: number, expiresAt: number, cachedMono: number}>} */
   const cooldownCache = new Map();
+  let lastCooldownNowMs = -Infinity;
+  let cooldownEpoch = 0;
 
   return {
     kind: 'postgres',
@@ -323,22 +313,9 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
 
     async authPrecheck(source, nowMs) {
       const t = checkMs(nowMs);
-      if (keysCache && t < keysCache.expiresAt) {
-        const { rows } = await query(SQL.authPrecheckNoKeys, [text(source), t, INFLIGHT_TTL_MS]);
-        const r = rows[0];
-        if (!r) throw new StoreError('malformed store row');
-        return {
-          blockUntilMs: intOrNull(r.block_until_ms),
-          waitUntilMs: intOrNull(r.wait_until_ms),
-          failures: int(r.failures),
-          inflight: int(r.inflight),
-          keys: { ...keysCache.keys },
-        };
-      }
       const { rows } = await query(SQL.authPrecheck, [text(source), t, INFLIGHT_TTL_MS]);
       const r = rows[0];
       if (!r || !r.keys || typeof r.keys !== 'object' || Array.isArray(r.keys)) throw new StoreError('malformed store row');
-      keysCache = { keys: { ...r.keys }, expiresAt: t + KEYS_CACHE_TTL_MS };
       return {
         blockUntilMs: intOrNull(r.block_until_ms),
         waitUntilMs: intOrNull(r.wait_until_ms),
@@ -368,30 +345,43 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
 
     async setProviderKey(provider, record, updatedAtIso) {
       await query(SQL.setProviderKey, [text(provider), text(record), text(updatedAtIso)]);
-      keysCache = null;
     },
 
     async deleteProviderKey(provider) {
       const r = await query(SQL.deleteProviderKey, [text(provider)]);
-      keysCache = null;
       return (r.rowCount ?? 0) > 0;
     },
 
     async getCooldown(provider, nowMs) {
       const p = text(provider);
       const t = checkMs(nowMs);
+      const monoNow = performance.now();
+      if (t < lastCooldownNowMs) {
+        cooldownCache.clear();
+        cooldownEpoch++;
+      }
+      lastCooldownNowMs = t;
+      const epoch = cooldownEpoch;
       const cached = cooldownCache.get(p);
-      if (cached && t < cached.expiresAt) {
+      if (
+        cached &&
+        t >= cached.cachedAt &&
+        t < cached.expiresAt &&
+        monoNow >= cached.cachedMono &&
+        monoNow - cached.cachedMono < COOLDOWN_CACHE_TTL_MS
+      ) {
         if (cached.value && t >= cached.value.untilMs) {
           cooldownCache.delete(p);
         } else {
           return cached.value;
         }
+      } else if (cached) {
+        cooldownCache.delete(p);
       }
       const { rows } = await query(SQL.getCooldown, [p, t]);
       const value = rows[0] ? { untilMs: int(rows[0].until_ms), reason: text(rows[0].reason) } : null;
       const expiresAt = value ? Math.min(t + COOLDOWN_CACHE_TTL_MS, value.untilMs) : t + COOLDOWN_CACHE_TTL_MS;
-      cooldownCache.set(p, { value, expiresAt });
+      if (epoch === cooldownEpoch) cooldownCache.set(p, { value, cachedAt: t, expiresAt, cachedMono: performance.now() });
       return value;
     },
 
@@ -401,6 +391,7 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
       const r = text(reason);
       await query(SQL.setCooldown, [p, until, r]);
       cooldownCache.delete(p);
+      cooldownEpoch++;
     },
 
     async addUsage(day, entries, { retainFromDay }) {

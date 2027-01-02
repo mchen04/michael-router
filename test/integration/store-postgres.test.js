@@ -5,6 +5,7 @@
 import assert from 'node:assert/strict';
 import { after, before, test } from 'node:test';
 import pg from 'pg';
+import { createHandler } from '../../src/handler.js';
 import { verifyPassword } from '../../src/auth.js';
 import { loadConfig } from '../../src/config.js';
 import { normalizeAddress, sourceId } from '../../src/source.js';
@@ -259,6 +260,94 @@ test('wrong database password: 503, and no response, log line, error or row hold
   for (const secret of [url, wrongUrl, password, wrong, cluster.socketDir, encodeURIComponent(cluster.socketDir)]) assert.ok(!seen.includes(secret), 'a secret leaked');
   assert.ok(!seen.includes('SENTINEL'));
   assert.ok(h.logs.length > 0, 'the request was logged');
+});
+
+test('cross-instance key revocations stay within 15s on warm handlers, show immediately on /control/*, and backward clock steps evict caches permanently', async () => {
+  const { url, store: store1 } = await migratedStore('keys_freshness', 5);
+  const store2 = createPostgresStore(storeConfig(url), { max: 5 });
+  try {
+    let nowMs = T0;
+    let prechecks1 = 0;
+    const countedStore1 = {
+      ...store1,
+      authPrecheck: (...args) => {
+        prechecks1++;
+        return store1.authPrecheck(...args);
+      },
+    };
+    const env = await baseEnv({ ROUTER_STORE: /** @type {any} */ (undefined), DATABASE_URL: url, AUTH_MAX_FAILURES: '2' });
+    const h1 = createHandler({ env, store: countedStore1, now: () => nowMs, sleep: async () => {}, cacheVerifiedPrecheckMs: 15_000, logSink: () => {}, errorSink: () => {} });
+    const h2 = createHandler({ env, store: store2, now: () => nowMs, sleep: async () => {}, cacheVerifiedPrecheckMs: 15_000, logSink: () => {}, errorSink: () => {} });
+    const req = async (h, path, init = {}, ip = '127.0.0.1') => {
+      const pending = [];
+      const res = await h(new Request(`http://localhost${path}`, init), { remoteAddress: ip, waitUntil: (p) => pending.push(p) });
+      const json = await res.json();
+      while (pending.length) await Promise.all(pending.splice(0));
+      return { status: res.status, json };
+    };
+
+    // Instance 2 stores a claude key; Instance 1 sees it at t=0 and caches it for hot /v1/* traffic (0 DB prechecks on repeat hit).
+    assert.equal((await req(h2, '/control/keys/claude', { method: 'PUT', headers: bearer(), body: JSON.stringify({ key: 'sk-ant-fake-v1-key-0001', verify: false }) })).status, 200);
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.1')).json.data.some((m) => m.owned_by === 'claude'), true);
+    const afterWarm = prechecks1;
+    nowMs = T0 + 500;
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.1')).json.data.some((m) => m.owned_by === 'claude'), true);
+    assert.equal(prechecks1, afterWarm, 'hot /v1/* within 15s must bypass DB precheck');
+
+    // Instance 2 deletes the key at t=1000.
+    nowMs = T0 + 1000;
+    assert.equal((await req(h2, '/control/keys/claude', { method: 'DELETE', headers: bearer() })).status, 200);
+
+    // Instance 1 /control/keys and /control/health must immediately see the deletion (no 15s DB key cache).
+    nowMs = T0 + 2000;
+    const ctrlKeys = await req(h1, '/control/keys', { headers: bearer() });
+    assert.equal(ctrlKeys.json.find((p) => p.provider === 'claude').configured, false, '/control/keys must be immediately fresh');
+    const ctrlHealth = await req(h1, '/control/health', { headers: bearer() });
+    assert.equal(ctrlHealth.json.providers.claude.configured, false, '/control/health must be immediately fresh');
+
+    // Re-add key, warm h1 at t=2000, delete at t=3000, probe from second IP at t=16_900 (14.9s) -> must NOT extend stale cache past 15s!
+    assert.equal((await req(h2, '/control/keys/claude', { method: 'PUT', headers: bearer(), body: JSON.stringify({ key: 'sk-ant-fake-v2-key-0002', verify: false }) })).status, 200);
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.2')).json.data.some((m) => m.owned_by === 'claude'), true);
+    nowMs = T0 + 3000;
+    assert.equal((await req(h2, '/control/keys/claude', { method: 'DELETE', headers: bearer() })).status, 200);
+    nowMs = T0 + 16_900; // 14.9s after warm (still < 15s) -> /control/health & source B must read fresh DB keys (no compounding)
+    assert.equal((await req(h1, '/control/health', { headers: bearer() })).json.providers.claude.configured, false, '/control/health at 14.9s must not compound');
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.3')).json.data.some((m) => m.owned_by === 'claude'), false);
+    nowMs = T0 + 17_500; // 15.5s after warm -> even source A's verifiedKeysCache has expired
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.2')).json.data.some((m) => m.owned_by === 'claude'), false);
+
+    // Backward clock step must clear postgres cooldownCache across all providers so nothing resurrects when the clock catches back up.
+    const tCooldown = nowMs;
+    await store1.setCooldown('claude', tCooldown + 60_000, 'rate_limited');
+    await store1.setCooldown('gemini', tCooldown + 60_000, 'rate_limited');
+    assert.ok(await store1.getCooldown('claude', tCooldown));
+    assert.ok(await store1.getCooldown('gemini', tCooldown));
+    await withClient(url, (c) => c.query("DELETE FROM michael_router.provider_cooldowns WHERE provider IN ('claude', 'gemini')"));
+    nowMs = tCooldown - 30_000; // step clock backwards
+    assert.equal(await store1.getCooldown('claude', nowMs), null, 'backward clock step must invalidate queried provider');
+    nowMs = tCooldown + 1_000; // clock catches back up inside original [tCooldown, tCooldown + 10_000) window
+    assert.equal(await store1.getCooldown('gemini', nowMs), null, 'other cached providers must not resurrect when clock catches up');
+
+    // Backward clock step must evict both verifiedKeysCache and ALL cleanSources entries so neither resurrects on clock catch-up.
+    const tKeys = nowMs;
+    assert.equal((await req(h2, '/control/keys/claude', { method: 'PUT', headers: bearer(), body: JSON.stringify({ key: 'sk-ant-fake-v3-key-0003', verify: false }) })).status, 200);
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.4')).json.data.some((m) => m.owned_by === 'claude'), true);
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.5')).json.data.some((m) => m.owned_by === 'claude'), true);
+    // Delete key and block IP .4 on instance 2.
+    assert.equal((await req(h2, '/control/keys/claude', { method: 'DELETE', headers: bearer() })).status, 200);
+    assert.equal((await req(h2, '/v1/models', { headers: bearer(WRONG_PASSWORD) }, '198.51.100.4')).status, 401);
+    assert.equal((await req(h2, '/v1/models', { headers: bearer(WRONG_PASSWORD) }, '198.51.100.4')).status, 401);
+    // Step clock backwards; an invalid request from another IP detects the step without repopulating verifiedKeysCache.
+    nowMs = tKeys - 5_000;
+    assert.equal((await req(h1, '/v1/models', { headers: bearer(WRONG_PASSWORD) }, '198.51.100.6')).status, 401);
+    // Clock catches back up inside [tKeys, tKeys + 15_000): neither verifiedKeysCache nor IP .4's cleanSources entry may resurrect!
+    nowMs = tKeys + 1_000;
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.4')).status, 429, 'blocked source must not resurrect in cleanSources after clock catches up');
+    assert.equal((await req(h1, '/v1/models', { headers: bearer() }, '198.51.100.5')).json.data.some((m) => m.owned_by === 'claude'), false, 'revoked key must not resurrect in verifiedKeysCache after clock catches up');
+  } finally {
+    await store1.close();
+    await store2.close();
+  }
 });
 
 test('postgres stopped: 503 store_unavailable and the password is never evaluated', async () => {
