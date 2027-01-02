@@ -145,3 +145,15 @@ test('exception names are scrubbed with the request secrets', () => {
   logger.exception({ name: secret }, { redact: (text) => String(text).replaceAll(secret, '[redacted]') });
   assert.equal(JSON.parse(output[0]).exception, '[redacted]');
 });
+
+test('scrubParsed preserves own __proto__ property without mutating prototype, and createRedactor().with accepts iterables', () => {
+  const secret = 'SECRET1234567890';
+  const input = JSON.parse(`{"__proto__":{"isAdmin":true},"msg":"${secret}"}`);
+  const r = createRedactor([secret]).with(new Set(['ANOTHER_SECRET_99']));
+  assert.ok(r.values.includes('ANOTHER_SECRET_99'));
+  const { safe, changed } = scrubParsed(input, r.values);
+  assert.equal(changed, true);
+  assert.equal(/** @type {any} */ (safe).isAdmin, undefined, 'must not pollute prototype of scrubbed copy');
+  assert.equal(Object.hasOwn(/** @type {object} */ (safe), '__proto__'), true, 'must preserve own __proto__ property');
+  assert.equal(JSON.stringify(safe), '{"__proto__":{"isAdmin":true},"msg":"[redacted]"}');
+});
