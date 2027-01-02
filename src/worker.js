@@ -1,3 +1,5 @@
+import { Buffer } from 'node:buffer';
+import { createHmac, randomBytes } from 'node:crypto';
 import { createHandler, isProtected } from './handler.js';
 
 const SECURITY_HEADERS = [
@@ -8,6 +10,7 @@ const SECURITY_HEADERS = [
   ['x-robots-tag', 'noindex'],
 ];
 
+let envDigestKey = null;
 let cachedKey = '';
 let cachedHandle = null;
 
@@ -21,10 +24,13 @@ function stringEnv(env) {
 }
 
 function envKey(vars) {
-  const keys = Object.keys(vars).sort();
-  let key = '';
-  for (const k of keys) key += `${k}=${vars[k].length}\0`;
-  return key;
+  envDigestKey ??= randomBytes(32);
+  const mac = createHmac('sha256', envDigestKey);
+  for (const k of Object.keys(vars).sort()) {
+    const v = vars[k];
+    mac.update(`${Buffer.byteLength(k)}:${k}=${Buffer.byteLength(v)}:${v}\0`);
+  }
+  return mac.digest('base64');
 }
 
 function getHandler(env) {
