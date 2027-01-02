@@ -199,3 +199,47 @@ test('base64, hex, and alphanumeric configured secrets are scrubbed even inside 
     assert.ok(!result.text.includes(secret), `leaked secret shape in b64_json`);
   }
 });
+
+test('OpenAI image responses over the 16 MiB upstream cap cancel early and return 502 response_too_large', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const h = await harness();
+
+  // Chunked stream > 16 MiB must cancel near 16 MiB instead of buffering 25 MiB.
+  let pulled = 0;
+  let cancelled = false;
+  const oneMb = new Uint8Array(1024 * 1024).fill(0x41);
+  globalThis.fetch = async () => new Response(
+    new ReadableStream({
+      pull(controller) {
+        pulled++;
+        if (pulled <= 25) controller.enqueue(oneMb);
+        else controller.close();
+      },
+      cancel() { cancelled = true; },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+  const r1 = await generate(h, { model: 'gpt-image-2' });
+  assert.deepEqual([r1.status, r1.json.error.code, r1.json.error.type], [502, 'response_too_large', 'gateway_error']);
+  assert.equal(cancelled, true);
+  assert.ok(pulled <= 18, `expected early cancel near 16 MiB, pulled ${pulled} MiB`);
+
+  // Uncompressed Content-Length > 16 MiB cancels without pulling any chunk.
+  let pulledCl = 0;
+  globalThis.fetch = async () => new Response(
+    new ReadableStream(
+      {
+        pull(controller) { pulledCl++; controller.enqueue(oneMb); },
+        cancel() {},
+      },
+      { highWaterMark: 0 },
+    ),
+    { status: 200, headers: { 'content-type': 'application/json', 'content-length': String(30 * 1024 * 1024) } },
+  );
+  const r2 = await generate(h, { model: 'gpt-image-2' });
+  assert.deepEqual([r2.status, r2.json.error.code], [502, 'response_too_large']);
+  assert.equal(pulledCl, 0);
+  const row = (await usageReport(h)).models.find((m) => m.model === 'gpt-image-2');
+  assert.deepEqual([row.requests, row.errors], [2, 2]);
+});

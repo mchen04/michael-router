@@ -596,3 +596,62 @@ test('a 2xx pass-through body that is not JSON is still scrubbed of the provider
     await new Promise((resolve) => server.close(() => resolve(undefined)));
   }
 });
+
+test('non-streaming chat, decisions, responses, and SSE streams bound upstream buffering and report response_too_large', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const h = await harness({ OPENAI_API_KEY: 'sk-openai-fake-SENTINEL-bound-key', OPENAI_BASE_URL: 'http://127.0.0.1:1/openai' });
+  const oneMb = new Uint8Array(1024 * 1024).fill(0x61);
+
+  for (const [path, body] of [
+    ['/v1/chat/completions', { model: 'gemini-3.5-flash-lite', messages: [{ role: 'user', content: 'hi' }] }],
+    ['/v1/decisions', { model: 'gpt-6-astra', input: 'hi' }],
+    ['/v1/responses', { model: 'gpt-6-astra', input: 'hi' }],
+  ]) {
+    let pulled = 0;
+    let cancelled = false;
+    globalThis.fetch = async () => new Response(
+      new ReadableStream({
+        pull(controller) {
+          pulled++;
+          if (pulled <= 25) controller.enqueue(oneMb);
+          else controller.close();
+        },
+        cancel() { cancelled = true; },
+      }),
+      { status: 200, headers: { 'content-type': 'application/json' } },
+    );
+    const res = await h.call(path, { method: 'POST', headers: bearer(), body: JSON.stringify(body) });
+    assert.deepEqual([res.status, res.json.error.code], [502, 'response_too_large'], path);
+    assert.equal(cancelled, true, `${path} must cancel oversized stream`);
+    assert.ok(pulled <= 18, `${path} pulled ${pulled} MiB`);
+  }
+
+  // Oversized SSE event (> 4 MiB without newline) must cancel stream and emit terminal response_too_large error chunk without [DONE].
+  let ssePulled = 0;
+  let sseCancelled = false;
+  globalThis.fetch = async () => new Response(
+    new ReadableStream({
+      pull(controller) {
+        ssePulled++;
+        if (ssePulled === 1) controller.enqueue(new TextEncoder().encode('data: '));
+        else if (ssePulled <= 10) controller.enqueue(oneMb);
+        else controller.close();
+      },
+      cancel() { sseCancelled = true; },
+    }),
+    { status: 200, headers: { 'content-type': 'text/event-stream' } },
+  );
+  const sseRes = await chat(h, { model: 'gemini-3.5-flash-lite', stream: true });
+  assert.equal(sseRes.status, 200);
+  const parsed = chunksOf(sseRes.text);
+  assert.equal(parsed.at(-1)?.error?.code, 'response_too_large', 'SSE must emit terminal response_too_large chunk');
+  assert.ok(!sseRes.text.includes('[DONE]'), 'SSE error must not emit [DONE]');
+  assert.equal(sseCancelled, true, 'oversized SSE stream must cancel upstream');
+  assert.ok(ssePulled <= 7, `expected SSE cancel near 4 MiB, pulled ${ssePulled} chunks`);
+
+  const recorded = await events(h);
+  const tooLarge = recorded.find((/** @type {any} */ e) => e.code === 'response_too_large');
+  assert.ok(tooLarge, 'response_too_large event must be recorded');
+  assert.equal(tooLarge.message, 'The provider response exceeded the size limit.');
+});

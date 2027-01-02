@@ -37,6 +37,7 @@ export const EVENT_MESSAGES = Object.freeze({
   upstream_unreachable: 'The provider could not be reached, or it redirected.',
   upstream_timeout: 'The provider did not finish in time.',
   upstream_stream_incomplete: 'The provider stream broke or ended early.',
+  response_too_large: 'The provider response exceeded the size limit.',
   key_rejected: 'The provider rejected a key sent for storage; it was not stored.',
   key_verification_unavailable: 'A key sent for storage could not be verified; it was not stored.',
 });

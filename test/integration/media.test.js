@@ -432,3 +432,51 @@ test('fileContent clears its upstream deadline timer and abort listener on cance
   assert.equal(timedOutUpstream, true, 'deadline timeout must cancel stalled upstream stream');
   assert.equal(getEventListeners(req4.signal, 'abort').length, 0, 'deadline timeout must remove abort listener');
 });
+
+test('interactions enforce the 16 MiB byte limit on multi-byte UTF-8 and declared Content-Length without buffering past the cap', async (t) => {
+  const realFetch = globalThis.fetch;
+  t.after(() => { globalThis.fetch = realFetch; });
+  const h = await harness();
+
+  // 1. Multi-byte UTF-8 (> 16 MiB bytes, < 16M UTF-16 code units) must return 502 response_too_large (not provider_error) and cancel early.
+  let chunksPulled = 0;
+  let cancelled = false;
+  const mbChunk = new TextEncoder().encode('中'.repeat(349_526)); // ~1 MiB UTF-8, ~350k UTF-16 chars
+  globalThis.fetch = async () => new Response(
+    new ReadableStream({
+      pull(controller) {
+        if (chunksPulled === 0) controller.enqueue(new TextEncoder().encode('{"id":"v1","steps":[{"content":[{"text":"'));
+        chunksPulled++;
+        if (chunksPulled <= 25) controller.enqueue(mbChunk);
+        else controller.close();
+      },
+      cancel() { cancelled = true; },
+    }),
+    { status: 200, headers: { 'content-type': 'application/json' } },
+  );
+  const utf8Res = await post(h, '/v1/interactions', { model: 'lyria-4', input: 'hi' });
+  assert.deepEqual([utf8Res.status, utf8Res.json.error.code], [502, 'response_too_large']);
+  assert.equal(cancelled, true, 'oversized UTF-8 interaction stream must be cancelled early');
+  assert.ok(chunksPulled <= 18, `expected early cancel near 16 MiB, pulled ${chunksPulled} MiB`);
+
+  // 2. Uncompressed Content-Length > 16 MiB must reject immediately without pulling a single chunk.
+  let pulledDeclared = 0;
+  let cancelledDeclared = false;
+  globalThis.fetch = async () => new Response(
+    new ReadableStream(
+      {
+        pull(controller) {
+          pulledDeclared++;
+          controller.enqueue(mbChunk);
+        },
+        cancel() { cancelledDeclared = true; },
+      },
+      { highWaterMark: 0 },
+    ),
+    { status: 200, headers: { 'content-type': 'application/json', 'content-length': String(32 * 1024 * 1024) } },
+  );
+  const clRes = await post(h, '/v1/interactions', { model: 'lyria-4', input: 'hi' });
+  assert.deepEqual([clRes.status, clRes.json.error.code], [502, 'response_too_large']);
+  assert.equal(pulledDeclared, 0, 'Content-Length fast reject must not read body');
+  assert.equal(cancelledDeclared, true, 'Content-Length fast reject must cancel body');
+});
