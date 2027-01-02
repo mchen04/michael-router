@@ -254,6 +254,128 @@ export function createHandler(options = {}) {
     return ctx;
   }
 
+  /** Invalidate precheck caches if wall time moved backwards. @param {number} nowMs */
+  function syncCacheClock(nowMs) {
+    if (nowMs < lastNowMs) {
+      verifiedKeysCache = null;
+      cleanSources.clear();
+      cacheEpoch++;
+    }
+    lastNowMs = nowMs;
+  }
+
+  /** @param {{cachedAt: number, expiresAt: number, cachedMono: number}} entry @param {number} nowMs @param {number} monoNow */
+  function isCacheEntryFresh(entry, nowMs, monoNow) {
+    return (
+      nowMs >= entry.cachedAt &&
+      nowMs < entry.expiresAt &&
+      (!useMonotonicClock || (monoNow >= entry.cachedMono && monoNow - entry.cachedMono < cacheVerifiedPrecheckMs))
+    );
+  }
+
+  /** @param {string} presented @returns {Promise<{ok: boolean, isAdmin: boolean}>} */
+  async function verifyCredential(presented) {
+    let isUser = false;
+    let isAdmin = false;
+    let roleId;
+    if (authenticator && adminAuthenticator) roleId = createHmac('sha256', roleKey).update(presented).digest('base64');
+    const role = roleId === undefined ? undefined : roles.get(roleId);
+    if (role === 'user') isUser = true;
+    else if (role === 'admin') isAdmin = true;
+    else {
+      isUser = authenticator ? await authenticator.check(presented) : false;
+      isAdmin = !isUser && adminAuthenticator ? await adminAuthenticator.check(presented) : false;
+      if (roleId !== undefined && (isUser || isAdmin)) {
+        roles.set(roleId, isUser ? 'user' : 'admin');
+        if (roles.size > ROLE_CACHE_SIZE) roles.delete(/** @type {string} */ (roles.keys().next().value));
+      }
+    }
+    return { ok: isUser || isAdmin, isAdmin };
+  }
+
+  /**
+   * Enforce rate limits, verify credentials (or reuse the verified precheck cache on non-admin routes),
+   * and return either `{ response }` on rejection or `{ keys, isAdmin }` on success.
+   * @param {any} ctx @param {string} presented @param {boolean} adminRequired
+   * @returns {Promise<{response: Response} | {keys: Record<string, string>, isAdmin: boolean}>}
+   */
+  async function authenticate(ctx, presented, adminRequired) {
+    const limiter = createLimiter({ store: ctx.store, limits: config.limiter, now });
+    const currentMs = now();
+    const monoNow = useMonotonicClock ? performance.now() : 0;
+    syncCacheClock(currentMs);
+    if (verifiedKeysCache !== null && !isCacheEntryFresh(verifiedKeysCache, currentMs, monoNow)) verifiedKeysCache = null;
+    let cleanEntry = cleanSources.get(ctx.source.id);
+    if (cleanEntry !== undefined && !isCacheEntryFresh(cleanEntry, currentMs, monoNow)) {
+      cleanSources.delete(ctx.source.id);
+      cleanEntry = undefined;
+    }
+    const startEpoch = cacheEpoch;
+    const precheckEligible =
+      cacheVerifiedPrecheckMs > 0 &&
+      !adminRequired &&
+      verifiedKeysCache !== null &&
+      cleanEntry !== undefined;
+    const cachedUser = precheckEligible && Boolean(authenticator?.isCached?.(presented));
+    const cachedAdmin = precheckEligible && !cachedUser && Boolean(adminAuthenticator?.isCached?.(presented));
+    if (cachedUser || cachedAdmin) {
+      ctx.timings.auth = 0;
+      return { keys: verifiedKeysCache.keys, isAdmin: cachedAdmin };
+    }
+
+    const pre = await limiter.precheck(ctx.source.id);
+    if (!pre.allowed) {
+      cleanSources.delete(ctx.source.id);
+      ctx.waitUntil(limiter.release(ctx.source.id));
+      return { response: ctx.fail(429, pre.code, REJECTIONS[pre.code], { 'retry-after': String(pre.retryAfter) }) };
+    }
+    if ((!authenticator && !adminAuthenticator) || (adminRequired && !adminAuthenticator)) {
+      ctx.waitUntil(limiter.release(ctx.source.id));
+      return { response: ctx.fail(503, 'server_misconfigured', 'Server authentication is unavailable.') };
+    }
+    const t = performance.now();
+    let result;
+    try {
+      result = await verifyCredential(presented);
+    } catch (err) {
+      ctx.waitUntil(limiter.release(ctx.source.id));
+      throw err;
+    } finally {
+      ctx.timings.auth = performance.now() - t;
+    }
+    if (!result.ok) {
+      cleanSources.delete(ctx.source.id);
+      const { waitMs, blockSeconds } = await limiter.recordFailure(ctx.source.id);
+      ctx.events.record({
+        kind: 'auth',
+        code: 'invalid_credentials',
+        status: 401,
+        source: ctx.source.display,
+        block_seconds: blockSeconds || undefined,
+      });
+      const delay = Math.min(waitMs, 1000);
+      if (delay > 0) await ctx.sleep(delay);
+      const retryAfter = blockSeconds || Math.ceil(waitMs / 1000);
+      const response = ctx.fail(401, 'invalid_credentials', 'Invalid credentials.', retryAfter > 0 ? { 'retry-after': String(retryAfter) } : {});
+      ctx.error.recorded = true;
+      return { response };
+    }
+    ctx.waitUntil(limiter.release(ctx.source.id));
+    if (cacheVerifiedPrecheckMs > 0) {
+      const cachedAt = now();
+      const cachedMono = useMonotonicClock ? performance.now() : 0;
+      syncCacheClock(cachedAt);
+      const expiresAt = cachedAt + cacheVerifiedPrecheckMs;
+      if (startEpoch === cacheEpoch) {
+        verifiedKeysCache = { keys: pre.keys, cachedAt, expiresAt, cachedMono };
+      }
+      cleanSources.delete(ctx.source.id);
+      cleanSources.set(ctx.source.id, { cachedAt, expiresAt, cachedMono });
+      if (cleanSources.size > CLEAN_SOURCE_CACHE_SIZE) cleanSources.delete(/** @type {string} */ (cleanSources.keys().next().value));
+    }
+    return { keys: pre.keys, isAdmin: result.isAdmin };
+  }
+
   /** @param {any} ctx @param {{remoteAddress?: string}} platform @returns {Promise<Response>} */
   async function run(ctx, platform) {
     const path = routePath(ctx.url);
@@ -268,118 +390,15 @@ export function createHandler(options = {}) {
     const adminRequired = /^\/control(?:\/|$)/.test(path ?? '');
     if (!store) return ctx.fail(503, 'server_misconfigured', 'Server authentication is unavailable.');
     ctx.source = resolveSource(ctx.request, config, platform.remoteAddress);
-    const limiter = createLimiter({ store: ctx.store, limits: config.limiter, now });
-    const currentMs = now();
-    const monoNow = useMonotonicClock ? performance.now() : 0;
-    if (currentMs < lastNowMs) {
-      verifiedKeysCache = null;
-      cleanSources.clear();
-      cacheEpoch++;
-    }
-    lastNowMs = currentMs;
-    const isEntryFresh = (/** @type {{cachedAt: number, expiresAt: number, cachedMono: number}} */ entry) =>
-      currentMs >= entry.cachedAt &&
-      currentMs < entry.expiresAt &&
-      (!useMonotonicClock || (monoNow >= entry.cachedMono && monoNow - entry.cachedMono < cacheVerifiedPrecheckMs));
-    if (verifiedKeysCache !== null && !isEntryFresh(verifiedKeysCache)) verifiedKeysCache = null;
-    let cleanEntry = cleanSources.get(ctx.source.id);
-    if (cleanEntry !== undefined && !isEntryFresh(cleanEntry)) {
-      cleanSources.delete(ctx.source.id);
-      cleanEntry = undefined;
-    }
-    const startEpoch = cacheEpoch;
-    const precheckEligible =
-      cacheVerifiedPrecheckMs > 0 &&
-      !adminRequired &&
-      verifiedKeysCache !== null &&
-      cleanEntry !== undefined;
-    const cachedUser = precheckEligible && Boolean(authenticator?.isCached?.(presented));
-    const cachedAdmin = precheckEligible && !cachedUser && Boolean(adminAuthenticator?.isCached?.(presented));
-    const canBypassPrecheck = cachedUser || cachedAdmin;
 
-    let pre;
-    let ok = false;
-    let isAdmin = false;
-    if (canBypassPrecheck) {
-      pre = { allowed: true, keys: verifiedKeysCache.keys };
-      ok = true;
-      isAdmin = cachedAdmin;
-      ctx.timings.auth = 0;
-    } else {
-      pre = await limiter.precheck(ctx.source.id);
-      if (!pre.allowed) {
-        cleanSources.delete(ctx.source.id);
-        ctx.waitUntil(limiter.release(ctx.source.id));
-        return ctx.fail(429, pre.code, REJECTIONS[pre.code], { 'retry-after': String(pre.retryAfter) });
-      }
-      if ((!authenticator && !adminAuthenticator) || (adminRequired && !adminAuthenticator)) {
-        ctx.waitUntil(limiter.release(ctx.source.id));
-        return ctx.fail(503, 'server_misconfigured', 'Server authentication is unavailable.');
-      }
-      const t = performance.now();
-      try {
-        let isUser = false;
-        let roleId;
-        if (authenticator && adminAuthenticator) roleId = createHmac('sha256', roleKey).update(presented).digest('base64');
-        const role = roleId === undefined ? undefined : roles.get(roleId);
-        if (role === 'user') isUser = true;
-        else if (role === 'admin') isAdmin = true;
-        else {
-          isUser = authenticator ? await authenticator.check(presented) : false;
-          isAdmin = !isUser && adminAuthenticator ? await adminAuthenticator.check(presented) : false;
-          if (roleId !== undefined && (isUser || isAdmin)) {
-            roles.set(roleId, isUser ? 'user' : 'admin');
-            if (roles.size > ROLE_CACHE_SIZE) roles.delete(/** @type {string} */ (roles.keys().next().value));
-          }
-        }
-        ok = isUser || isAdmin;
-      } catch (err) {
-        ctx.waitUntil(limiter.release(ctx.source.id));
-        throw err;
-      } finally {
-        ctx.timings.auth = performance.now() - t;
-      }
-      if (!ok) {
-        cleanSources.delete(ctx.source.id);
-        const { waitMs, blockSeconds } = await limiter.recordFailure(ctx.source.id);
-        ctx.events.record({
-          kind: 'auth',
-          code: 'invalid_credentials',
-          status: 401,
-          source: ctx.source.display,
-          block_seconds: blockSeconds || undefined,
-        });
-        const delay = Math.min(waitMs, 1000);
-        if (delay > 0) await ctx.sleep(delay);
-        const retryAfter = blockSeconds || Math.ceil(waitMs / 1000);
-        const res = ctx.fail(401, 'invalid_credentials', 'Invalid credentials.', retryAfter > 0 ? { 'retry-after': String(retryAfter) } : {});
-        ctx.error.recorded = true;
-        return res;
-      }
-      ctx.waitUntil(limiter.release(ctx.source.id));
-      if (cacheVerifiedPrecheckMs > 0) {
-        const cachedAt = now();
-        const cachedMono = useMonotonicClock ? performance.now() : 0;
-        if (cachedAt < lastNowMs) {
-          verifiedKeysCache = null;
-          cleanSources.clear();
-          cacheEpoch++;
-        }
-        lastNowMs = cachedAt;
-        const expiresAt = cachedAt + cacheVerifiedPrecheckMs;
-        if (startEpoch === cacheEpoch) {
-          verifiedKeysCache = { keys: pre.keys, cachedAt, expiresAt, cachedMono };
-        }
-        cleanSources.delete(ctx.source.id);
-        cleanSources.set(ctx.source.id, { cachedAt, expiresAt, cachedMono });
-        if (cleanSources.size > CLEAN_SOURCE_CACHE_SIZE) cleanSources.delete(/** @type {string} */ (cleanSources.keys().next().value));
-      }
-    }
+    const auth = await authenticate(ctx, presented, adminRequired);
+    if ('response' in auth) return auth.response;
+
     ctx.authenticated = true;
-    ctx.isAdmin = isAdmin;
-    if (adminRequired && !isAdmin) return ctx.fail(403, 'admin_required', 'An admin password is required for control routes.');
-    if (!configured) return ctx.fail(503, 'server_misconfigured', isAdmin ? misconfigured : 'Server is misconfigured.');
-    ctx.keys = keyResolver.resolve(pre.keys, (provider) =>
+    ctx.isAdmin = auth.isAdmin;
+    if (adminRequired && !auth.isAdmin) return ctx.fail(403, 'admin_required', 'An admin password is required for control routes.');
+    if (!configured) return ctx.fail(503, 'server_misconfigured', auth.isAdmin ? misconfigured : 'Server is misconfigured.');
+    ctx.keys = keyResolver.resolve(auth.keys, (provider) =>
       ctx.events.record({
         kind: 'gateway',
         code: 'provider_key_undecryptable',
