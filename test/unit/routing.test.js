@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GatewayError } from '../../src/http.js';
-import { classifyFallback, routeModel } from '../../src/routing.js';
+import { classifyFallback, routeModel, usesTools } from '../../src/routing.js';
 
 test('routing table: "/" -> openrouter (first match), claude- -> claude, gemini- -> gemini; names forwarded unchanged', () => {
   const cases = [
@@ -82,4 +82,15 @@ test('OpenRouter rejects chained modifiers, presets, router aliases, multi-slash
       model,
     );
   }
+});
+
+test('usesTools requires real arrays and never throws on objects with non-callable length.toString', () => {
+  assert.equal(usesTools({ tools: { length: { toString: 1 } }, messages: [{ role: 'user', content: 'hi' }] }), false);
+  assert.equal(usesTools({ messages: [{ role: 'assistant', tool_calls: { length: { toString: 1 } } }] }), false);
+  assert.equal(usesTools({ tools: 'none', messages: [{ role: 'user', content: 'hi' }] }), false);
+  assert.equal(usesTools({ tools: { length: 2 }, messages: [{ role: 'user', content: 'hi' }] }), false);
+  assert.equal(usesTools({ messages: [{ role: 'assistant', tool_calls: 'none' }] }), false);
+  assert.equal(usesTools({ tools: [{ type: 'function', function: { name: 'f' } }] }), true);
+  assert.equal(usesTools({ messages: [{ role: 'tool', tool_call_id: '1', content: 'ok' }] }), true);
+  assert.equal(usesTools({ messages: [{ role: 'assistant', tool_calls: [{ id: '1' }] }] }), true);
 });

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { GatewayError } from '../../src/http.js';
 import { PRICING, costOf } from '../../src/pricing.js';
-import { openai } from '../../src/providers/passthrough.js';
+import { gemini, openai } from '../../src/providers/passthrough.js';
 import { routeImageModel } from '../../src/routing.js';
 import { normalizeImageUsage, usageEntries } from '../../src/usage.js';
 
@@ -71,4 +71,21 @@ test('pricing.json: the current gpt-image models at official Standard per-token 
     assert.deepEqual([e.provider, e.input, e.cache_read, e.image_input, e.output, e.text_output], ['openai', ...prices], model);
   }
   assert.equal(PRICING.models['gpt-image-1'], undefined, 'gpt-image-1 was shut down on 2026-10-23');
+});
+
+test('prepareImages rejects non-string size values (including objects with non-callable toString and arrays) with 400 invalid_parameter', () => {
+  for (const bad of [{ toString: 1 }, ['1K'], ['1024x1024'], 1024, true, {}]) {
+    assert.throws(
+      () => openai.prepareImages({ model: 'gpt-image-1-mini', prompt: 'cat', size: bad }),
+      (e) => e instanceof GatewayError && e.status === 400 && e.code === 'invalid_parameter',
+      `openai ${JSON.stringify(bad)}`,
+    );
+    assert.throws(
+      () => gemini.prepareImages({ model: 'gemini-nano-banana-3', prompt: 'cat', size: bad }),
+      (e) => e instanceof GatewayError && e.status === 400 && e.code === 'invalid_parameter',
+      `gemini ${JSON.stringify(bad)}`,
+    );
+  }
+  assert.doesNotThrow(() => openai.prepareImages({ model: 'gpt-image-1-mini', prompt: 'cat', size: null }));
+  assert.doesNotThrow(() => gemini.prepareImages({ model: 'gemini-nano-banana-3', prompt: 'cat', size: null }));
 });

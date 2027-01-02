@@ -87,8 +87,8 @@ export const AUTOMATIC_CHAIN = Object.freeze([
 
 /** @param {Record<string, any>} body a chat completions request */
 export function usesTools(body) {
-  return body.tools?.length > 0 ||
-    (Array.isArray(body.messages) && body.messages.some((m) => m?.role === 'tool' || m?.tool_calls?.length > 0));
+  return (Array.isArray(body.tools) && body.tools.length > 0) ||
+    (Array.isArray(body.messages) && body.messages.some((m) => m?.role === 'tool' || (Array.isArray(m?.tool_calls) && m.tool_calls.length > 0)));
 }
 
 const SAFETY_OR_CONTEXT_ERROR = /context[_ -]?(?:length|window)|prompt.{0,20}too long|maximum context|content[_ -]?(?:policy|filter)|safety|refusal|(?:prompt|input)[_ -]too[_ -]long/i;

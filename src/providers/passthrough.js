@@ -81,7 +81,10 @@ function prepareImages(body) {
       adjusted.push(`output_compression=${DEFAULT_IMAGE_COMPRESSION}`);
     }
   }
-  const size = /^(\d{1,5})x(\d{1,5})$/.exec(String(request.size ?? ''));
+  if (request.size !== undefined && request.size !== null && typeof request.size !== 'string') {
+    throw new GatewayError(400, 'invalid_parameter', 'size must be a string.');
+  }
+  const size = typeof request.size === 'string' ? /^(\d{1,5})x(\d{1,5})$/.exec(request.size) : null;
   const pixels = size ? Number(size[1]) * Number(size[2]) : AUTO_IMAGE_PIXELS;
   const perPixel = ['jpeg', 'webp'].includes(request.output_format) ? COMPRESSED_BYTES_PER_PIXEL : PNG_BYTES_PER_PIXEL;
   const maxImages = Math.max(1, Math.floor(IMAGE_BUDGET_BYTES / (pixels * perPixel)));
@@ -113,7 +116,10 @@ function prepareGeminiImages(body) {
   format.mime_type = `image/${output}`;
   if (body.output_format !== output) adjusted.push(`output_format=${output}`);
   if (['opaque', 'transparent'].includes(body.background)) format.background = body.background;
-  const size = String(body.size ?? 'auto');
+  if (body.size !== undefined && body.size !== null && typeof body.size !== 'string') {
+    throw new GatewayError(400, 'invalid_parameter', 'size must be auto, WIDTHxHEIGHT, 1K, 2K, 4K or 8K for Gemini image models.');
+  }
+  const size = body.size ?? 'auto';
   const pixels = /^(\d{1,5})x(\d{1,5})$/.exec(size);
   if (IMAGE_SIZES.includes(size)) format.image_size = size;
   else if (pixels && Number(pixels[1]) > 0 && Number(pixels[2]) > 0) {

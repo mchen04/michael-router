@@ -257,7 +257,10 @@ export function buildRequest(body, { model, cache }) {
     }
   }
   if (body.reasoning_effort !== undefined && body.reasoning_effort !== null) {
-    const effort = Object.hasOwn(EFFORTS, body.reasoning_effort) ? EFFORTS[/** @type {keyof typeof EFFORTS} */ (body.reasoning_effort)] : null;
+    const effort =
+      typeof body.reasoning_effort === 'string' && Object.hasOwn(EFFORTS, body.reasoning_effort)
+        ? EFFORTS[/** @type {keyof typeof EFFORTS} */ (body.reasoning_effort)]
+        : null;
     if (!effort) throw invalid('invalid_parameter', `reasoning_effort must be one of: ${Object.keys(EFFORTS).join(', ')}.`);
     outputConfig.effort = effort;
   } else if (info?.reasoning_effort !== false && !Object.hasOwn(body, 'reasoning_effort') && !nativeOutput && !Object.hasOwn(body.anthropic ?? {}, 'output_config')) {
