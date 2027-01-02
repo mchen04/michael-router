@@ -261,7 +261,13 @@ export async function fileContent(ctx) {
   };
   const length = res.headers.get('content-length');
   if (length && /^\d{1,15}$/.test(length) && !res.headers.get('content-encoding')) headers['content-length'] = length;
-  const body = res.body?.pipeThrough(new TransformStream({ flush: () => deadline.clear() })) ?? null;
-  if (!body) deadline.clear();
+  let body = null;
+  if (res.body) {
+    const { readable, writable } = new TransformStream();
+    res.body.pipeTo(writable, { signal: deadline.signal }).catch(() => {}).finally(() => deadline.clear());
+    body = readable;
+  } else {
+    deadline.clear();
+  }
   return new Response(body, { status: 200, headers });
 }

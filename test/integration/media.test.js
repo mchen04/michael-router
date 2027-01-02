@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
+import { getEventListeners } from 'node:events';
 import { createServer } from 'node:http';
 import { after, before, beforeEach, test } from 'node:test';
+import { upstreamDeadline } from '../../src/proxy.js';
 import { bearer, fakeClock } from '../helpers/fixtures.js';
 import { makeHarness } from '../helpers/harness.js';
 
@@ -267,4 +269,166 @@ test('file status and content retry GEMINI_API_KEY_2 on billing quota 429 but no
   answer = (_req, res) => reply(res, 429, { error: { code: 429, message: 'Too many requests', status: 'RESOURCE_EXHAUSTED' } });
   assert.equal((await h.call('/v1/files/abc-1', { headers: bearer() })).status, 502);
   assert.equal(requests.length, 1);
+});
+
+test('upstreamDeadline cleans up timers and abort listeners across pre-aborted, client-aborted, and timed-out paths', async (t) => {
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const activeTimers = new Set();
+  t.after(() => {
+    for (const id of activeTimers) realClearTimeout(id);
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  });
+  globalThis.setTimeout = /** @type {any} */ ((fn, ms, ...args) => {
+    const id = realSetTimeout(() => {
+      activeTimers.delete(id);
+      fn(...args);
+    }, ms);
+    if (ms === 295_000) activeTimers.add(id);
+    return id;
+  });
+  globalThis.clearTimeout = /** @type {any} */ ((id) => {
+    activeTimers.delete(id);
+    return realClearTimeout(id);
+  });
+
+  // Pre-aborted client signal must not schedule a timer or attach a listener.
+  const preAborted = new AbortController();
+  preAborted.abort(new Error('already gone'));
+  const d0 = upstreamDeadline(preAborted.signal, 295_000);
+  assert.equal(d0.signal.aborted, true);
+  assert.equal(d0.timedOut, false);
+  assert.equal(activeTimers.size, 0, 'pre-aborted signal must not schedule a timer');
+  assert.equal(getEventListeners(preAborted.signal, 'abort').length, 0);
+
+  // Client abort while active must clear the pending timer immediately without waiting for clear().
+  const clientAc = new AbortController();
+  const d1 = upstreamDeadline(clientAc.signal, 295_000);
+  assert.equal(activeTimers.size, 1);
+  assert.equal(getEventListeners(clientAc.signal, 'abort').length, 1);
+  clientAc.abort(new Error('client left'));
+  assert.equal(d1.signal.aborted, true);
+  assert.equal(d1.timedOut, false);
+  assert.equal(activeTimers.size, 0, 'client abort must clear the deadline timer immediately');
+  assert.equal(getEventListeners(clientAc.signal, 'abort').length, 0);
+
+  // Timeout firing must remove the client abort listener immediately.
+  const timeoutAc = new AbortController();
+  const d2 = upstreamDeadline(timeoutAc.signal, 15);
+  assert.equal(getEventListeners(timeoutAc.signal, 'abort').length, 1);
+  await new Promise((resolve) => realSetTimeout(resolve, 40));
+  assert.equal(d2.timedOut, true);
+  assert.equal(d2.signal.aborted, true);
+  assert.equal(getEventListeners(timeoutAc.signal, 'abort').length, 0, 'timeout firing must remove the client abort listener');
+});
+
+test('fileContent clears its upstream deadline timer and abort listener on cancel, stream error, client abort, and timeout', async (t) => {
+  const realFetch = globalThis.fetch;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const activeTimers = new Set();
+  t.after(() => {
+    for (const id of activeTimers) realClearTimeout(id);
+    globalThis.fetch = realFetch;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
+  });
+  globalThis.setTimeout = /** @type {any} */ ((fn, ms, ...args) => {
+    const id = realSetTimeout(() => {
+      activeTimers.delete(id);
+      fn(...args);
+    }, ms);
+    if (ms === 295_000) activeTimers.add(id);
+    return id;
+  });
+  globalThis.clearTimeout = /** @type {any} */ ((id) => {
+    activeTimers.delete(id);
+    return realClearTimeout(id);
+  });
+
+  const h = await makeHarness({ clock: fakeClock(), env: { GEMINI_API_KEY: primary, GEMINI_BASE_URL: url }, upstreamTimeoutMs: 295_000 });
+  const tick = () => new Promise((resolve) => realSetTimeout(resolve, 15));
+
+  // 1. Consumer cancels response body mid-stream -> upstream cancels, timer and listener cleared.
+  let upstreamCancelled = false;
+  globalThis.fetch = async () => new Response(
+    new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([1, 2, 3])); },
+      cancel() { upstreamCancelled = true; },
+    }),
+    { status: 200, headers: { 'content-type': 'video/mp4' } },
+  );
+  const cancelAc = new AbortController();
+  const req1 = new Request('http://localhost/v1/files/abc-1/content', { headers: bearer(), signal: cancelAc.signal });
+  const r1 = await h.handler(req1);
+  assert.equal(r1.status, 200);
+  assert.equal(activeTimers.size, 1);
+  assert.equal(getEventListeners(req1.signal, 'abort').length, 1);
+  const reader1 = r1.body.getReader();
+  await reader1.read();
+  await reader1.cancel('done early');
+  await tick();
+  assert.equal(upstreamCancelled, true, 'cancelling response body must cancel upstream stream');
+  assert.equal(activeTimers.size, 0, 'cancelling fileContent body must clear deadline timer');
+  assert.equal(getEventListeners(req1.signal, 'abort').length, 0, 'cancelling fileContent body must remove abort listener');
+
+  // 2. Upstream stream errors mid-body -> consumer sees error, timer and listener cleared.
+  /** @type {ReadableStreamDefaultController<Uint8Array>} */
+  let ctrl2;
+  globalThis.fetch = async () => new Response(
+    new ReadableStream({ start(controller) { ctrl2 = controller; controller.enqueue(new Uint8Array([4, 5])); } }),
+    { status: 200, headers: { 'content-type': 'video/mp4' } },
+  );
+  const errAc = new AbortController();
+  const req2 = new Request('http://localhost/v1/files/abc-1/content', { headers: bearer(), signal: errAc.signal });
+  const r2 = await h.handler(req2);
+  const reader2 = r2.body.getReader();
+  await reader2.read();
+  ctrl2.error(new Error('upstream reset'));
+  await assert.rejects(() => reader2.read(), /upstream reset/);
+  await tick();
+  assert.equal(activeTimers.size, 0, 'upstream stream error must clear deadline timer');
+  assert.equal(getEventListeners(req2.signal, 'abort').length, 0, 'upstream stream error must remove abort listener');
+
+  // 3. Client aborts mid-body -> upstream cancels, timer and listener cleared.
+  let abortedUpstream = false;
+  globalThis.fetch = async () => new Response(
+    new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([6])); },
+      cancel() { abortedUpstream = true; },
+    }),
+    { status: 200, headers: { 'content-type': 'video/mp4' } },
+  );
+  const abortAc = new AbortController();
+  const req3 = new Request('http://localhost/v1/files/abc-1/content', { headers: bearer(), signal: abortAc.signal });
+  const r3 = await h.handler(req3);
+  const reader3 = r3.body.getReader();
+  await reader3.read();
+  abortAc.abort(new Error('client closed'));
+  await assert.rejects(() => reader3.read());
+  await tick();
+  assert.equal(abortedUpstream, true, 'client abort must cancel upstream stream');
+  assert.equal(activeTimers.size, 0, 'client abort must clear deadline timer');
+  assert.equal(getEventListeners(req3.signal, 'abort').length, 0, 'client abort must remove abort listener');
+
+  // 4. Upstream stalls past deadline timeout -> pipeTo aborts stream and clears listener.
+  const hFast = await makeHarness({ clock: fakeClock(), env: { GEMINI_API_KEY: primary, GEMINI_BASE_URL: url }, upstreamTimeoutMs: 25 });
+  let timedOutUpstream = false;
+  globalThis.fetch = async () => new Response(
+    new ReadableStream({
+      start(controller) { controller.enqueue(new Uint8Array([7])); },
+      cancel() { timedOutUpstream = true; },
+    }),
+    { status: 200, headers: { 'content-type': 'video/mp4' } },
+  );
+  const timeoutAc = new AbortController();
+  const req4 = new Request('http://localhost/v1/files/abc-1/content', { headers: bearer(), signal: timeoutAc.signal });
+  const r4 = await hFast.handler(req4);
+  const reader4 = r4.body.getReader();
+  await reader4.read();
+  await assert.rejects(() => reader4.read());
+  await tick();
+  assert.equal(timedOutUpstream, true, 'deadline timeout must cancel stalled upstream stream');
+  assert.equal(getEventListeners(req4.signal, 'abort').length, 0, 'deadline timeout must remove abort listener');
 });

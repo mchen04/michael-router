@@ -562,21 +562,35 @@ export async function responses(ctx) {
  */
 export function upstreamDeadline(clientSignal, timeoutMs) {
   const controller = new AbortController();
-  const onClientAbort = () => controller.abort(clientSignal.reason);
-  const timer = setTimeout(() => {
-    deadline.timedOut = true;
-    controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
-  }, timeoutMs);
+  /** @type {ReturnType<typeof setTimeout> | undefined} */
+  let timer;
+  const clear = () => {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+      timer = undefined;
+    }
+    clientSignal.removeEventListener('abort', onClientAbort);
+  };
+  const onClientAbort = () => {
+    clear();
+    controller.abort(clientSignal.reason);
+  };
   const deadline = {
     signal: controller.signal,
     timedOut: false,
-    clear() {
-      clearTimeout(timer);
-      clientSignal.removeEventListener('abort', onClientAbort);
-    },
+    clear,
   };
-  if (clientSignal.aborted) onClientAbort();
-  else clientSignal.addEventListener('abort', onClientAbort, { once: true });
+  if (clientSignal.aborted) {
+    controller.abort(clientSignal.reason);
+  } else {
+    timer = setTimeout(() => {
+      timer = undefined;
+      clientSignal.removeEventListener('abort', onClientAbort);
+      deadline.timedOut = true;
+      controller.abort(new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+    }, timeoutMs);
+    clientSignal.addEventListener('abort', onClientAbort, { once: true });
+  }
   return deadline;
 }
 
