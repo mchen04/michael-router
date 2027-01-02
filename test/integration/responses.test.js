@@ -69,7 +69,7 @@ test('GET /control/usage estimates gpt-6.2-sol cost with cache writes instead of
         usage: {
           input_tokens: 100000,
           output_tokens: 10000,
-          input_tokens_details: { cached_tokens: 40000, cache_write_tokens: 20000 },
+          input_tokens_details: { cached_tokens: 40000, cache_write_tokens: 20000, cache_write_tokens_details: { ttl_30m_tokens: 8000, ttl_12h_tokens: 12000 } },
         },
       }), { status: 200, headers: { 'content-type': 'application/json' } });
     }
@@ -119,6 +119,7 @@ test('GET /control/usage estimates gpt-6.2-sol cost with cache writes instead of
       completion_tokens: row.completion_tokens,
       cached_tokens: row.cached_tokens,
       cache_write_tokens: row.cache_write_tokens,
+      cache_write_12h_tokens: row.cache_write_12h_tokens,
       cost_estimated: row.cost_estimated,
       cost_unknown: row.cost_unknown,
       cost_nusd: row.cost_nusd,
@@ -131,10 +132,11 @@ test('GET /control/usage estimates gpt-6.2-sol cost with cache writes instead of
       completion_tokens: 20000,
       cached_tokens: 140000,
       cache_write_tokens: 70000,
+      cache_write_12h_tokens: 12000,
       cost_estimated: 2,
       cost_unknown: 0,
-      cost_nusd: 1_254_000_000,
-      cost_usd: 1.254,
+      cost_nusd: 1_284_000_000,
+      cost_usd: 1.284,
       cost_status: 'estimated',
     },
   );

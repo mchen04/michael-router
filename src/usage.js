@@ -1,6 +1,7 @@
 // Usage recording and aggregation (DESIGN §7). The row format is the contract: one counter per
 //   (UTC day, provider, model, metric) in usage_daily, added to atomically, kept 400 days.
-// Besides BASE_METRICS, recording writes `cache_write_tokens`, `images` and `usage_missing`; aggregation
+// Besides BASE_METRICS, recording writes `cache_write_tokens`, `cache_write_12h_tokens`, `images` and
+// `usage_missing`; aggregation
 // sums any well-formed metric, so both appear in /control/usage rows when non-zero.
 import { GatewayError } from './http.js';
 import { costOf } from './pricing.js';
@@ -206,12 +207,14 @@ export function normalizeDecisionUsage(u) {
 export function normalizeResponseUsage(u) {
   if (!u || typeof u !== 'object' || Array.isArray(u)) return null;
   const o = u;
+  const written12h = count(o.input_tokens_details?.cache_write_tokens_details?.ttl_12h_tokens);
   return {
     prompt_tokens: count(o.input_tokens ?? o.prompt_tokens),
     completion_tokens: count(o.output_tokens ?? o.completion_tokens),
     cached_tokens: count(o.input_tokens_details?.cached_tokens ?? o.prompt_tokens_details?.cached_tokens),
     cache_write_tokens: count(o.input_tokens_details?.cache_write_tokens ?? o.prompt_tokens_details?.cache_write_tokens),
     reasoning_tokens: count(o.output_tokens_details?.reasoning_tokens ?? o.completion_tokens_details?.reasoning_tokens),
+    ...(written12h > 0 && { cache_write_12h_tokens: written12h }),
   };
 }
 
@@ -234,6 +237,7 @@ export function usageEntries({ provider, model, nowMs, error, billable, usage, u
     m.completion_tokens = usage.completion_tokens;
     m.cached_tokens = usage.cached_tokens;
     m.cache_write_tokens = usage.cache_write_tokens;
+    m.cache_write_12h_tokens = usage.cache_write_12h_tokens ?? 0;
     m.reasoning_tokens = usage.reasoning_tokens;
     m.images = usage.images ?? 0;
     const cost = usageFinal ? costOf(provider, model, usage, nowMs) : { status: 'unknown', nusd: 0 };

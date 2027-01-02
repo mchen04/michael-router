@@ -440,7 +440,8 @@ known. The list comes from the gateway's price table, so it is not exhaustive (Â
 
 Usage is recorded after each response (or at the end of a stream) per UTC day, provider and model:
 `requests`, `errors`, `prompt_tokens`, `completion_tokens`, `cached_tokens`,
-`cache_write_tokens`, `reasoning_tokens`, `images` (image generation), `cost_nusd` (nano-USD),
+`cache_write_tokens`, `cache_write_12h_tokens` (the part of `cache_write_tokens` written for 12 hours
+on `/v1/responses`), `reasoning_tokens`, `images` (image generation), `cost_nusd` (nano-USD),
 and one cost class per request:
 
 | Class | Meaning |
@@ -495,7 +496,7 @@ They appear in model, provider and total usage rows when nonzero.
 They reveal neither key values nor fingerprints.
 
 OpenAI estimates use Standard token prices, including cached input and long-context tiers above 272,000 prompt tokens.
-Cache writes use the 30-minute rate when reported; other service tiers, regional premiums and 12-hour writes can differ.
+Cache writes use the 30-minute rate, except those reported as 12-hour writes (`cache_write_tokens_details.ttl_12h_tokens`), which use the 12-hour rate; other service tiers and regional premiums can differ.
 Image models price text input at `input`, image input tokens at `image_input`, image output at `output` and text output at `text_output`.
 A price the table leaves null makes that request's cost unknown.
 The source and fetch date are in `src/pricing.json`.

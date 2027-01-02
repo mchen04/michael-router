@@ -7,13 +7,13 @@ import { INCLUDED_MODELS } from './routing.js';
 
 /**
  * @typedef {{input: number | null, output: number | null, cache_read: number | null, cache_write: number | null,
- *   image_input?: number | null, text_output?: number | null, per_song?: number}} Prices
+ *   cache_write_12h?: number, image_input?: number | null, text_output?: number | null, per_song?: number}} Prices
  * @typedef {Prices & {provider: string, priced?: boolean, assumed?: string[], valid_until?: string,
  *   tiers?: (Prices & {above_prompt_tokens: number})[], context_length: number | null, max_output: number | null,
  *   sampling?: boolean, reasoning_effort?: boolean}} PriceEntry
  * @typedef {{prompt_tokens: number, completion_tokens: number, cached_tokens: number, cache_write_tokens: number,
- *   reasoning_tokens: number, image_input_tokens?: number, text_output_tokens?: number, images?: number, songs?: number, cost?: number}} Usage
- *   normalized usage; prompt_tokens includes cached, cache-write and image input tokens, completion_tokens includes text output tokens
+ *   reasoning_tokens: number, cache_write_12h_tokens?: number, image_input_tokens?: number, text_output_tokens?: number, images?: number, songs?: number, cost?: number}} Usage
+ *   normalized usage; prompt_tokens includes cached, cache-write and image input tokens, cache_write_tokens includes the 12-hour writes, completion_tokens includes text output tokens
  */
 
 /** @type {{updated: string, sources: Record<string, string>, smoke_models: Record<string, string>, models: Record<string, PriceEntry>}} */
@@ -73,12 +73,14 @@ export function costOf(provider, model, usage, nowMs) {
   const prices = pricesFor(entry, usage.prompt_tokens);
   const imageInput = usage.image_input_tokens ?? 0;
   const textOutput = Object.hasOwn(entry, 'text_output') ? usage.text_output_tokens ?? 0 : 0;
+  const written12h = Math.min(usage.cache_write_12h_tokens ?? 0, usage.cache_write_tokens);
   const uncached = Math.max(usage.prompt_tokens - usage.cached_tokens - usage.cache_write_tokens - imageInput, 0);
   /** @type {[number, number | null | undefined][]} */
   const parts = [
     [uncached, prices.input],
     [usage.cached_tokens, prices.cache_read],
-    [usage.cache_write_tokens, prices.cache_write],
+    [usage.cache_write_tokens - written12h, prices.cache_write],
+    [written12h, prices.cache_write_12h],
     [imageInput, prices.image_input],
     [Math.max(usage.completion_tokens - textOutput, 0), prices.output],
     [textOutput, prices.text_output],
