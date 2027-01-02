@@ -288,14 +288,14 @@ export function createHandler(options = {}) {
       cleanEntry = undefined;
     }
     const startEpoch = cacheEpoch;
-    const cachedUser = Boolean(authenticator?.isCached?.(presented));
-    const cachedAdmin = !cachedUser && Boolean(adminAuthenticator?.isCached?.(presented));
-    const canBypassPrecheck =
+    const precheckEligible =
       cacheVerifiedPrecheckMs > 0 &&
       !adminRequired &&
-      (cachedUser || cachedAdmin) &&
       verifiedKeysCache !== null &&
       cleanEntry !== undefined;
+    const cachedUser = precheckEligible && Boolean(authenticator?.isCached?.(presented));
+    const cachedAdmin = precheckEligible && !cachedUser && Boolean(adminAuthenticator?.isCached?.(presented));
+    const canBypassPrecheck = cachedUser || cachedAdmin;
 
     let pre;
     let ok = false;
