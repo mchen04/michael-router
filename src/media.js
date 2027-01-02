@@ -27,6 +27,32 @@ const ERROR_BODY_MAX_BYTES = 64 * 1024;
 const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const FILE_ID = /^[a-z0-9][a-z0-9-]{0,63}$/;
 const DOWNLOAD_HOST = /(?:^|\.)(?:googleapis|googleusercontent)\.com$/;
+const SAFE_PARAM_NAME = /^[A-Za-z0-9_.\[\]-]{1,64}$/;
+const MAX_DROPPED_PARAMS = 16;
+const MAX_DROPPED_HEADER_BYTES = 256;
+
+/** @param {string[]} names @param {(s: unknown) => string} redact */
+function formatDroppedParams(names, redact) {
+  const out = [];
+  const seen = new Set();
+  let bytes = 0;
+  let omitted = false;
+  for (const raw of names) {
+    const scrubbed = redact(raw);
+    const safe = SAFE_PARAM_NAME.test(scrubbed) ? scrubbed : '[invalid]';
+    if (seen.has(safe)) continue;
+    const nextBytes = bytes + (out.length ? 2 : 0) + safe.length;
+    if (out.length >= MAX_DROPPED_PARAMS || nextBytes > MAX_DROPPED_HEADER_BYTES) {
+      omitted = true;
+      break;
+    }
+    seen.add(safe);
+    out.push(safe);
+    bytes = nextBytes;
+  }
+  if (omitted) out.push('...');
+  return out.join(', ');
+}
 
 const authHeaders = (key) => ({ 'x-goog-api-key': key });
 const contentOf = (body) => (Array.isArray(body.steps) ? body.steps : []).flatMap((step) => (Array.isArray(step?.content) ? step.content : []));
@@ -115,7 +141,7 @@ export async function interactions(ctx) {
   ctx.log.provider = provider;
   ctx.log.model = model;
   requireKey(ctx, provider);
-  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': model } };
+  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
   const { error, body } = await createInteraction(ctx, target, JSON.stringify(json));
   if (error) return error;
   const usage = normalizeInteractionUsage(body);
@@ -129,7 +155,10 @@ export async function geminiImages(ctx, target, json) {
   }
   const up = gemini.prepareImages(json);
   if (up.adjusted.length) target.headers['x-router-adjusted-params'] = up.adjusted.join(', ');
-  if (up.dropped.length) target.headers['x-router-dropped-params'] = up.dropped.join(', ');
+  if (up.dropped.length) {
+    const formatted = formatDroppedParams(up.dropped, ctx.redact);
+    if (formatted) target.headers['x-router-dropped-params'] = formatted;
+  }
   const { error, body } = await createInteraction(ctx, target, up.payload);
   if (error) return error;
   const { provider, model } = target;
@@ -218,15 +247,15 @@ export async function fileStatus(ctx) {
 export async function fileContent(ctx) {
   const { res, error, target, deadline } = await requestFile(ctx, ':download?alt=media');
   if (error) return error;
-  const type = res.headers.get('content-type') ?? '';
+  const scrubbedType = ctx.redact(res.headers.get('content-type') ?? '');
   const headers = {
-    'content-type': /^(?:video|audio|image)\/[a-z0-9.+-]+$/i.test(type) ? type : 'application/octet-stream',
+    'content-type': /^(?:video|audio|image)\/[a-z0-9.+-]{1,64}$/i.test(scrubbedType) ? scrubbedType : 'application/octet-stream',
     'content-disposition': 'attachment',
     'x-content-type-options': 'nosniff',
     ...target.headers,
   };
   const length = res.headers.get('content-length');
-  if (length && !res.headers.get('content-encoding')) headers['content-length'] = length;
+  if (length && /^\d{1,15}$/.test(length) && !res.headers.get('content-encoding')) headers['content-length'] = length;
   const body = res.body?.pipeThrough(new TransformStream({ flush: () => deadline.clear() })) ?? null;
   if (!body) deadline.clear();
   return new Response(body, { status: 200, headers });

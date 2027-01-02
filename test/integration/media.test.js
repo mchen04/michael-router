@@ -186,3 +186,43 @@ test('file downloads need a password, a safe id and a Google redirect target', a
   answer = (req, res) => reply(res, 404, { error: { message: 'missing' } });
   assert.equal((await h.call('/v1/files/abc', { headers: bearer() })).json.error.code, 'file_not_found');
 });
+
+test('media and Gemini image headers redact secrets and sanitize or bound dropped parameter names', async () => {
+  const lowerSecret = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const h = await harness({ ROUTER_FORWARD_SECRET: lowerSecret });
+  const inter = await post(h, '/v1/interactions', { model: `gemini-${primary}`, input: 'hi' });
+  assert.equal(inter.status, 200);
+  assert.ok(!(inter.headers.get('x-router-model') ?? '').includes(primary), 'interactions x-router-model must redact secret');
+
+  const gemImgModel = await images(h, { model: `gemini-nano-banana-${lowerSecret}` });
+  assert.equal(gemImgModel.status, 200);
+  assert.ok(!(gemImgModel.headers.get('x-router-model') ?? '').includes(lowerSecret), 'Gemini images x-router-model must redact secret');
+
+  const secretDrop = await images(h, { [primary]: 1, quality: 'high' });
+  assert.equal(secretDrop.status, 200);
+  const droppedSecrets = secretDrop.headers.get('x-router-dropped-params') ?? '';
+  assert.ok(!droppedSecrets.includes(primary), 'x-router-dropped-params must redact secrets');
+  assert.ok(droppedSecrets.includes('quality'));
+
+  for (const badKey of ['bad\r\nkey', 'nul\x00key', 'bel\x07key', 'euro€key']) {
+    const res = await images(h, { [badKey]: 1 });
+    assert.equal(res.status, 200, `unsafe dropped key ${JSON.stringify(badKey)} must not crash 500`);
+    const header = res.headers.get('x-router-dropped-params') ?? '';
+    assert.match(header, /^[\x20-\x7e]*$/, 'dropped header must be printable ASCII');
+  }
+
+  const many = Object.fromEntries(Array.from({ length: 40 }, (_, i) => [`param_${i}_${'x'.repeat(30)}`, 1]));
+  const bounded = await images(h, many);
+  assert.equal(bounded.status, 200);
+  assert.ok((bounded.headers.get('x-router-dropped-params') ?? '').length <= 264, 'x-router-dropped-params must be bounded');
+
+  answer = (req, res) => reply(res, 200, 'bytes', { 'content-type': `image/${primary}` });
+  const fileRes = await h.call('/v1/files/abc-1/content', { headers: bearer() });
+  assert.equal(fileRes.status, 200);
+  assert.equal(fileRes.headers.get('content-type'), 'application/octet-stream');
+
+  answer = (req, res) => reply(res, 200, 'bytes', { 'content-type': `image/${'z'.repeat(100)}` });
+  const longTypeRes = await h.call('/v1/files/abc-1/content', { headers: bearer() });
+  assert.equal(longTypeRes.status, 200);
+  assert.equal(longTypeRes.headers.get('content-type'), 'application/octet-stream');
+});

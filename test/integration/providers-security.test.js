@@ -243,6 +243,11 @@ test('configured keys never appear in responses, usage, errors or logs, includin
   const reflected = await chat(h, `gpt-${primary}`);
   assert.equal(reflected.status, 200);
   assert.ok(!reflected.text.includes(primary) && !reflected.text.includes(fallback));
+  assert.ok(!(reflected.headers.get('x-router-model') ?? '').includes(primary), 'x-router-model must redact secrets on chat');
+  const dec = await h.call('/v1/decisions', { method: 'POST', headers: bearer(), body: JSON.stringify({ model: `gpt-${primary}`, items: [] }) });
+  assert.ok(!(dec.headers.get('x-router-model') ?? '').includes(primary), 'x-router-model must redact secrets on decisions');
+  const resp = await h.call('/v1/responses', { method: 'POST', headers: bearer(), body: JSON.stringify({ model: `gpt-${primary}`, input: 'hi' }) });
+  assert.ok(!(resp.headers.get('x-router-model') ?? '').includes(primary), 'x-router-model must redact secrets on responses');
   answer = (req, res) => { res.writeHead(400); res.end(JSON.stringify({ error: { code: primary, message: fallback } })); };
   const failed = await chat(h, 'gpt-6-luna');
   assert.ok(!failed.text.includes(primary) && !failed.text.includes(fallback));
