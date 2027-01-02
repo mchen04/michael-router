@@ -137,6 +137,14 @@ function prepare(ctx, { provider, model, upstreamModel }, json, bytes) {
 }
 
 /** @param {any} ctx @param {'claude' | 'gemini' | 'openrouter' | 'openai' | 'morph'} provider */
+/** @param {string | null} raw @param {(s: unknown) => string} redact */
+function safeContentType(raw, redact) {
+  const cleaned = String(raw ?? '').replace(/[^\x20-\x7e]+/g, '').trim();
+  const scrubbed = redact(cleaned);
+  return scrubbed ? scrubbed.slice(0, 256) : 'application/json';
+}
+
+/** @param {any} ctx @param {string} provider */
 export function requireKey(ctx, provider) {
   if (!ctx.keys[provider].configured) {
     throw new GatewayError(
@@ -156,7 +164,7 @@ export async function chatCompletions(ctx) {
   ctx.log.provider = provider;
   ctx.log.model = model;
   requireKey(ctx, provider);
-  const target = { ...route, headers: { 'x-router-provider': provider, 'x-router-model': model } };
+  const target = { ...route, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
   return chatAttempt(ctx, json, bytes, target);
 }
 
@@ -191,7 +199,7 @@ async function automaticCompletion(ctx, json) {
     ctx.log.provider = provider;
     ctx.log.model = model;
     ctx.error = null;
-    const target = { ...routeModel(model), automatic: true, deadlineAtMs, failure: null, headers: { 'x-router-provider': provider, 'x-router-model': model } };
+    const target = { ...routeModel(model), automatic: true, deadlineAtMs, failure: null, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
     const body = { ...json, model };
     const response = await chatAttempt(ctx, body, ENCODER.encode(JSON.stringify(body)), target);
     if (!target.failure) {
@@ -307,7 +315,7 @@ async function chatAttempt(ctx, json, bytes, target) {
   }
   const usage = PASSTHROUGH[provider].usage(isObject(body) ? body.usage : null);
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
-  return new Response(scrubReply(text, body, ctx.redactor.values), { status: res.status, headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers } });
+  return new Response(scrubReply(text, body, ctx.redactor.values), { status: res.status, headers: { 'content-type': safeContentType(res.headers.get('content-type'), ctx.redact), ...target.headers } });
 }
 
 /**
@@ -333,7 +341,7 @@ export async function imageGenerations(ctx) {
   ctx.log.model = model;
   requireKey(ctx, provider);
   if (json.stream === true) throw new GatewayError(400, 'unsupported_parameter', 'Streaming image generation is not supported: omit "stream".');
-  if (provider === 'gemini') return geminiImages(ctx, { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': model } }, json);
+  if (provider === 'gemini') return geminiImages(ctx, { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } }, json);
   /** @type {Target} */
   const target = { provider, model, headers: { 'x-router-provider': provider } };
   const up = openai.prepareImages(json);
@@ -406,7 +414,7 @@ export async function decisions(ctx) {
   ctx.log.provider = provider;
   ctx.log.model = model;
   requireKey(ctx, provider);
-  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': model } };
+  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
 
   const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
   const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
@@ -466,7 +474,7 @@ export async function decisions(ctx) {
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
   return new Response(scrubReply(text, body, ctx.redactor.values), {
     status: res.status,
-    headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers },
+    headers: { 'content-type': safeContentType(res.headers.get('content-type'), ctx.redact), ...target.headers },
   });
 }
 
@@ -479,7 +487,7 @@ export async function responses(ctx) {
   ctx.log.provider = provider;
   ctx.log.model = model;
   requireKey(ctx, provider);
-  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': model } };
+  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
 
   const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
   const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
@@ -539,7 +547,7 @@ export async function responses(ctx) {
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
   return new Response(scrubReply(text, body, ctx.redactor.values), {
     status: res.status,
-    headers: { 'content-type': ctx.redact(res.headers.get('content-type') ?? 'application/json'), ...target.headers },
+    headers: { 'content-type': safeContentType(res.headers.get('content-type'), ctx.redact), ...target.headers },
   });
 }
 

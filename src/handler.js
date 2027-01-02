@@ -375,6 +375,10 @@ export function createHandler(options = {}) {
   /** @param {any} ctx @param {Response} response */
   function finalize(ctx, response) {
     const headers = new Headers(response.headers);
+    for (const name of ['x-router-model', 'x-router-dropped-params', 'content-type']) {
+      const value = headers.get(name);
+      if (value !== null) headers.set(name, ctx.redact(value));
+    }
     headers.set('cache-control', 'no-store');
     headers.set('x-router-request-id', ctx.requestId);
     if (ctx.log.provider && !headers.has('x-router-provider')) headers.set('x-router-provider', ctx.log.provider); // routed requests
