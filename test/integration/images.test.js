@@ -168,3 +168,34 @@ test('GET /v1/models lists the priced image models when OpenAI is configured', a
   const ids = (await h.call('/v1/models', { headers: bearer() })).json.data.map((m) => m.id);
   for (const model of ['gpt-image-2.5-sunburst', 'gpt-image-2.5-flare', 'gpt-image-2', 'gpt-image-1.5', 'gpt-image-1-mini']) assert.ok(ids.includes(model), model);
 });
+
+test('base64, hex, and alphanumeric configured secrets are scrubbed even inside strict base64 image payloads', async () => {
+  const hexForward = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const b64Secret = Buffer.from('standard-base64-router-secret-0123456789').toString('base64');
+  const alnumAdmin = 'AdminAlnumSecret12345678';
+  const h = await harness({
+    ROUTER_FORWARD_SECRET: hexForward,
+    ROUTER_SECRET: b64Secret,
+    ROUTER_ADMIN_PASSWORD_HASH: undefined,
+    ROUTER_ADMIN_PASSWORD: alnumAdmin,
+  });
+  answer = (req, res) => {
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({
+      created: 1,
+      data: [
+        { b64_json: IMAGE },
+        { b64_json: `${hexForward}${IMAGE}` },
+        { b64_json: `${b64Secret}${IMAGE}` },
+        { b64_json: `${alnumAdmin}${IMAGE}` },
+      ],
+      usage,
+    }));
+  };
+  const result = await generate(h, { model: 'gpt-image-2' }, bearer(alnumAdmin));
+  assert.equal(result.status, 200);
+  assert.equal(result.json.data[0].b64_json, IMAGE, 'clean PNG base64 passes through unchanged');
+  for (const secret of [hexForward, b64Secret, alnumAdmin]) {
+    assert.ok(!result.text.includes(secret), `leaked secret shape in b64_json`);
+  }
+});

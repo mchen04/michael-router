@@ -12,7 +12,7 @@ import { modelList } from './pricing.js';
 import { geminiImages } from './media.js';
 import * as claude from './providers/claude.js';
 import { bodyError, createRelay, gemini, openrouter, openai, morph } from './providers/passthrough.js';
-import { createStreamScrubber, scrubParsed, scrubReply } from './redact.js';
+import { createStreamScrubber, scrubMediaData, scrubParsed, scrubReply } from './redact.js';
 import { AUTOMATIC_CHAIN, classifyFallback, cooldownEnd, retryableBilling, routeDecisionModel, routeImageModel, routeModel, usesTools } from './routing.js';
 import { DONE, createSSEParser, serializeJson } from './sse.js';
 import { normalizeDecisionUsage, normalizeImageUsage, normalizeResponseUsage, recordUsage } from './usage.js';
@@ -30,7 +30,6 @@ const ERROR_BODY_MAX_BYTES = 64 * 1024;
 const MESSAGE_MAX = 1000;
 export const USER_AGENT = `michael-router/${VERSION}`;
 const UPSTREAM_CODE = /^[A-Za-z][A-Za-z0-9_.-]{0,63}$/;
-const BASE64 = /^[A-Za-z0-9+/]*={0,2}$/;
 const RETRY_AFTER = /^(\d{1,9}|[A-Za-z]{3}, \d{2} [A-Za-z]{3} \d{4} \d{2}:\d{2}:\d{2} GMT)$/;
 const PASSTHROUGH = { gemini, openrouter, openai, morph };
 const ENCODER = new TextEncoder();
@@ -319,18 +318,19 @@ async function chatAttempt(ctx, json, bytes, target) {
 }
 
 /**
- * Scrub an Images API response, passing `b64_json` values through unscrubbed when they are strict
- * base64: in megabytes of image data a short configured value can occur by chance.
+ * Scrub an Images API response, scanning strict base64 `b64_json` blobs for configured secrets
+ * (>= 8 chars) while scrubbing all other fields normally.
  * @param {Record<string, any>} body @param {string[]} values
  */
 function scrubImages(body, values) {
-  const images = body.data.map((/** @type {any} */ d) => (isObject(d) && typeof d.b64_json === 'string' && BASE64.test(d.b64_json) ? d.b64_json : null));
-  const rest = { ...body, data: body.data.map((/** @type {any} */ d, /** @type {number} */ i) => (images[i] === null ? d : { ...d, b64_json: '' })) };
-  const safe = /** @type {any} */ (scrubParsed(rest, values).safe);
-  images.forEach((b64, i) => {
-    if (b64 !== null) safe.data[i].b64_json = b64;
+  const { data, ...rest } = body;
+  const safeRest = /** @type {Record<string, unknown>} */ (scrubParsed(rest, values).safe);
+  const safeData = data.map((/** @type {any} */ item) => {
+    if (!isObject(item) || typeof item.b64_json !== 'string') return scrubParsed(item, values).safe;
+    const { b64_json, ...itemRest } = item;
+    return { .../** @type {Record<string, unknown>} */ (scrubParsed(itemRest, values).safe), b64_json: scrubMediaData(b64_json, values) };
   });
-  return JSON.stringify(safe);
+  return JSON.stringify({ ...safeRest, data: safeData });
 }
 
 /** POST /v1/images/generations (OpenAI gpt-image-* and Gemini image models) @param {any} ctx @returns {Promise<Response>} */
