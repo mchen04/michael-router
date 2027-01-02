@@ -3,9 +3,6 @@
   "framework": null,
   "buildCommand": "",
   "outputDirectory": "public",
-  "regions": [
-    "cle1"
-  ],
   "routes": [
     {
       "src": "/((?:v1|control)(?:/.*)?)",
@@ -23,14 +20,19 @@
           ]
         }
       ]
+    },
+    {
+      "src": "/+[aA][pP][iI](?:/.*)?",
+      "status": 404,
+      "headers": {
+        "Content-Security-Policy": "default-src 'none'; style-src 'self'; img-src 'self' data:; font-src 'self'; script-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+        "X-Content-Type-Options": "nosniff",
+        "Referrer-Policy": "no-referrer",
+        "Permissions-Policy": "camera=(), microphone=(), geolocation=(), payment=(), usb=()",
+        "X-Robots-Tag": "noindex"
+      }
     }
   ],
-  "functions": {
-    "api/router.js": {
-      "maxDuration": 300,
-      "supportsCancellation": true
-    }
-  },
   "headers": [
     {
       "source": "/(.*)",

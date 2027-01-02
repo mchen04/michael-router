@@ -82,10 +82,9 @@ const IMPORTS = [
 function runtimeFiles(tracked) {
   const vercel = JSON.parse(readFileSync(path.join(REPO, 'vercel.json'), 'utf8'));
   const deps = Object.keys(JSON.parse(readFileSync(path.join(REPO, 'package.json'), 'utf8')).dependencies ?? {});
-  const files = new Set(['package.json', 'package-lock.json', 'vercel.json']);
+  const queue = Object.keys(vercel.functions ?? {});
+  const files = new Set(queue.length ? ['package.json', 'package-lock.json', 'vercel.json'] : ['vercel.json']);
   for (const f of tracked) if (f.startsWith(`${vercel.outputDirectory}/`)) files.add(f);
-  const queue = Object.keys(vercel.functions);
-  assert.ok(queue.length > 0, 'vercel.json declares the functions');
   while (queue.length) {
     const file = /** @type {string} */ (queue.pop());
     if (files.has(file)) continue;
@@ -107,7 +106,7 @@ function runtimeFiles(tracked) {
   return files;
 }
 
-test('.vercelignore uploads exactly the runtime files and never a secret-shaped or local file', () => {
+test('.vercelignore uploads exactly the runtime files and never api/router.js or a secret-shaped file', () => {
   assert.ok(existsSync(IGNORE), '.vercelignore exists at the repository root');
   const tracked = trackedFiles();
   const runtime = runtimeFiles(tracked);
@@ -124,6 +123,7 @@ test('.vercelignore uploads exactly the runtime files and never a secret-shaped 
   const ignored = new Set(paths(git([...ignoreFile, 'check-ignore', '--no-index', '-z', '--stdin'], { cwd: work, input: [...tracked, ...PLANTED].map((f) => `${f}\0`).join(''), ok: [0, 1] })));
 
   const uploads = tracked.filter((f) => !ignored.has(f)).sort();
+  assert.ok(!uploads.some((f) => f.startsWith('api/') || f.startsWith('src/')), 'api/ and src/ must never upload to Vercel');
   assert.deepEqual(uploads, [...runtime].sort(), 'the tracked files that upload are exactly the runtime files');
   assert.deepEqual(PLANTED.filter((f) => !ignored.has(f)), [], 'these planted files would upload');
 

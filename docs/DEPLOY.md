@@ -23,7 +23,7 @@ Rules for the whole run:
 | Part | Serves | Built from | Updated by |
 |------|--------|------------|------------|
 | Cloudflare Worker `michael-router`, `https://michael-router.michaelluochen1.workers.dev` | `/v1/*`, `/control/*` and its own copy of the pages in `public/` | `wrangler.jsonc`, `src/`, `public/` | W.1, by hand |
-| Vercel project | its own copy of `public/`; forwards `/v1/*` and `/control/*` to the Worker (the route in `vercel.json`) | `vercel.json`, `public/` (`api/router.js` is uploaded, but no route points at it) | step 5.2, by hand |
+| Vercel project | its own copy of `public/`; forwards `/v1/*` and `/control/*` to the Worker and returns 404 for `/api/*` (`vercel.json`) | `vercel.json`, `public/` (no serverless functions uploaded) | step 5.2, by hand |
 
 **Merging deploys nothing.** A change to `src/` reaches the API only through W.1. A change to
 `public/` needs W.1 and step 5.2, or the two addresses show different pages. A change to
@@ -197,10 +197,8 @@ vercel link
 ```
 
 Create a new project (for example `michael-router`) or choose the existing one, in the scope
-you deploy to. Then check, in the project settings:
-
-- **Node.js version** is 24.x (`package.json` declares `"engines": {"node": "24.x"}`).
-- **Function region**: it comes from `vercel.json` (step 5.1), not from this setting.
+you deploy to. Vercel serves only the static `public/` pages and forwards `/v1/*` and `/control/*`
+to the Cloudflare Worker (`vercel.json`); no serverless functions are uploaded or built on Vercel.
 
 ## 3. Store (required)
 
@@ -459,14 +457,11 @@ Check: `vercel env ls production` lists no `KV_*`, `UPSTASH_*` or `PG*` variable
 
 ## 5. Deploy
 
-### 5.1 Function region
+### 5.1 Placement
 
-`vercel.json` pins the function to `cle1` (`"regions": ["cle1"]`, AWS us-east-2), next to a
-database in AWS us-east-2. This matters only when the Vercel function serves the API; the Worker
-is placed by Cloudflare (`placement` in `wrangler.jsonc`). Every protected request waits for at
-least one store round trip, so the function belongs in the database's region. If your database is
-elsewhere, change `regions` to the Vercel region nearest to it in the reviewed commit before
-deploying. `mrouter health` reports that region only when the Vercel function answers it.
+Vercel deploys no serverless functions (`.vercelignore` uploads only `public/` and `vercel.json`,
+and `/api/*` returns 404). The live API runs on the Cloudflare Worker, which uses Cloudflare Smart
+Placement (`placement` in `wrangler.jsonc`) near the database.
 
 ### 5.2 Pinned deploy
 
@@ -483,11 +478,13 @@ VERCEL_ORG_ID=<orgId> VERCEL_PROJECT_ID=<projectId> vercel deploy --prod
 ```
 
 `.vercelignore` is an upload allowlist: it excludes everything at the top level and re-includes
-only `api/`, `src/`, `public/`, `package.json`, `package-lock.json` and `vercel.json`, the files
-the function and the static page need, without `src/store/migrate.js` (migrations run only from
-step 3.1) and `src/worker.js` (the Cloudflare Workers entry). Inside those it excludes
-secret-shaped names anywhere (`.env*`, `*.hash`,
-`key-sources*.json`, `database-sources*.json`, `*.pem`, `*.key`). So docs, tests, scripts, a manifest,
+only `public/` and `vercel.json`, because Vercel serves the static pages and forwards `/v1/*` and
+`/control/*` to the Cloudflare Worker (`vercel.json` explicitly returns 404 for `/api/*` and
+declares no serverless functions, so `api/router.js` is never uploaded or reachable on Vercel).
+Inside those it excludes secret-shaped names anywhere (`.env*`, `*.hash`,
+`key-sources*.json`, `database-sources*.json`, `*.pem`, `*.key`). Legacy API/database environment
+variables should be removed from Vercel once traffic runs through the Worker, leaving only
+`ROUTER_FORWARD_SECRET`. So docs, tests, scripts, a manifest,
 `evidence/` or a leftover `router-password.hash` are not uploaded even from a working checkout.
 The test suite checks the file with git's own ignore engine (the same syntax); how Vercel
 applies it is verified only at deploy time: in the deployment's Source view in the dashboard,
