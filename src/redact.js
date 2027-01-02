@@ -184,7 +184,11 @@ export function scrubReply(text, body, values) {
 
 const DELTA = /^\/choices\/\d+\/delta\/(?:.*\/)?([^/]+)$/;
 /** Delta fields sent whole; a client joins the pieces of every other one. */
-const WHOLE_FIELDS = new Set(['role', 'type', 'id', 'name']);
+const WHOLE_FIELDS = new Set(['role', 'type', 'id', 'name', 'thought_signature']);
+/** Maximum trailing printable-ASCII token kept per joined stream field (covers JSON-escaped 512-char provider keys). */
+const MAX_STREAM_HOLD = 1024;
+/** Short trailing tokens released when a choice switches to another field without inspecting secrets. */
+const FIELD_SWITCH_RELEASE_MAX = 16;
 /** @param {string | null} path */
 const isJoined = (path) => {
   const field = path === null ? null : DELTA.exec(path);
@@ -192,16 +196,33 @@ const isJoined = (path) => {
 };
 
 /**
+ * Secret-independent holdback boundary: release everything through the last delimiter (whitespace,
+ * control character, or non-ASCII), keeping only the trailing contiguous printable-ASCII token up
+ * to MAX_STREAM_HOLD characters so split configured values are redacted without a prefix oracle.
+ * @param {string} text
+ */
+function safeEnd(text) {
+  let end = 0;
+  for (let i = text.length - 1; i >= 0; i--) {
+    const c = text.charCodeAt(i);
+    if (c <= 0x20 || c >= 0x7f) {
+      end = i + 1;
+      break;
+    }
+  }
+  return Math.max(end, text.length - MAX_STREAM_HOLD);
+}
+
+/**
  * Remove the configured values from a chat.completion.chunk stream, also when a value is split
- * across events. An event waits only while the text it completes ends in what may be the start of
- * a configured value; it is then sent with its own bytes, or without the value. Events keep their
- * order, and comments (keep-alives) never wait.
+ * across events. Buffering decisions depend only on public token boundaries and fixed lengths,
+ * never on `values`, so chunk coalescing and timing cannot reveal secret prefixes. Events keep
+ * their order, and comments (keep-alives) never wait.
  *
- * When a choice moves on to another field (thinking to text, one tool call to the next), a possible
- * start is sent unless it shows more than a quarter of a value, so that a thought ending in "s"
- * (`sk-…`) or "post" (`postgres://…`) cannot hold back the rest of the reply. The scrubber
- * remembers it: if the field resumes and completes the value, the rest of the value is removed.
- * Tool arguments are JSON, so they end in "}" and never need this.
+ * When a choice moves on to another field (thinking to text, text to tool call), a short trailing
+ * token (<= FIELD_SWITCH_RELEASE_MAX) is released so it cannot hold back the rest of the reply.
+ * The scrubber remembers it: if the field resumes and completes a configured value, the rest of
+ * the value is removed. When `finish_reason` is set on a choice, its fields are decided at once.
  * @param {string[]} values from a redactor: longest first
  */
 export function createStreamScrubber(values) {
@@ -209,30 +230,19 @@ export function createStreamScrubber(values) {
    * @typedef {{text: string, out: string, event: StreamEvent}} Piece one event's text of one field; `out` is what is sent
    * @typedef {{block: string, json: unknown, pieces: Piece[], undecided: number}} StreamEvent
    * @typedef {{tail: string, owners: {piece: Piece | null, length: number}[]}} Field `tail` is the
-   *   end of the field's text that may start a configured value; `owners` says which piece each part
-   *   of it came from, null once that part was sent
+   *   held trailing token of the field; `owners` says which piece each part of it came from, null
+   *   once that part was sent
    */
   /** @type {StreamEvent[]} */
   const queue = [];
   /** @type {Map<string, Field>} */
   const fields = new Map();
-  const longest = values[0]?.length ?? 0;
-  const overAQuarter = values.map((v) => v.slice(0, Math.floor(v.length / 4) + 1));
 
-  /** Where a configured value that is still arriving may start in `text`. @param {string} text */
-  function possibleStart(text) {
-    for (let i = Math.max(0, text.length - longest + 1); i < text.length; i++) {
-      const rest = text.slice(i);
-      if (values.some((v) => v.length > rest.length && v.startsWith(rest))) return i;
-    }
-    return text.length;
-  }
-
-  /** Decide the field's text up to the next possible start, or all of it at the end. @param {Field} field @param {boolean} [ended] */
+  /** Decide the field's text up to the secret-independent boundary, or all of it at the end. @param {Field} field @param {boolean} [ended] */
   function decide(field, ended = false) {
     const { tail, owners } = field;
     const spans = findValues(tail, values).map((span) => ({ ...span, marked: false }));
-    let upTo = ended ? tail.length : possibleStart(tail);
+    let upTo = ended ? tail.length : safeEnd(tail);
     for (const { start, end } of spans) if (start < upTo && upTo < end) upTo = start;
     let from = 0;
     while (owners.length && from < upTo) {
@@ -260,16 +270,27 @@ export function createStreamScrubber(values) {
     field.tail = tail.slice(upTo);
   }
 
-  /** Send the field's tail as it is, and remember it. @param {Field} field */
+  /** Send the field's tail (redacting any complete configured values already present) and remember it. @param {Field} field */
   function release(field) {
+    const { tail, owners } = field;
+    const spans = findValues(tail, values).map((span) => ({ ...span, marked: false }));
     let from = 0;
-    for (const owner of field.owners) {
+    for (const owner of owners) {
+      const to = from + owner.length;
       if (owner.piece) {
-        owner.piece.out += field.tail.slice(from, from + owner.length);
+        let at = from;
+        for (const span of spans) {
+          if (span.end <= at || span.start >= to) continue;
+          owner.piece.out += tail.slice(at, Math.max(at, span.start));
+          if (!span.marked) owner.piece.out += REDACTED;
+          span.marked = true;
+          at = Math.min(span.end, to);
+        }
+        owner.piece.out += tail.slice(at, to);
         owner.piece.event.undecided--;
         owner.piece = null;
       }
-      from += owner.length;
+      from = to;
     }
   }
 
@@ -311,14 +332,21 @@ export function createStreamScrubber(values) {
       const event = { block, json, pieces: [], undecided: 0 };
       queue.push(event);
       const extended = new Set();
+      const extendedChoices = new Set();
       mapStrings(json, (text, path) => {
         if (path === null || !isJoined(path)) return text;
         const piece = { text, out: '', event };
         event.pieces.push(piece);
-        if (text === '') return text;
+        if (text === '') {
+          const existing = fields.get(path);
+          if (existing) extended.add(existing);
+          return text;
+        }
         const field = fields.get(path) ?? { tail: '', owners: [] };
         fields.set(path, field);
         extended.add(field);
+        const choiceMatch = /^\/choices\/\d+\//.exec(path);
+        if (choiceMatch) extendedChoices.add(choiceMatch[0]);
         event.undecided++;
         field.tail += text;
         field.owners.push({ piece, length: text.length });
@@ -328,9 +356,16 @@ export function createStreamScrubber(values) {
       const choices = Array.isArray(/** @type {any} */ (json)?.choices) ? /** @type {any} */ (json).choices : [];
       choices.forEach((/** @type {any} */ choice, /** @type {number} */ i) => {
         const prefix = `/choices/${Number.isInteger(choice?.index) ? choice.index : i}/`;
+        if (typeof choice?.finish_reason === 'string' && choice.finish_reason !== '') {
+          for (const [path, field] of fields) {
+            if (path.startsWith(prefix)) decide(field, true);
+          }
+          return;
+        }
+        if (!extendedChoices.has(prefix)) return;
         for (const [path, field] of fields) {
           if (!path.startsWith(prefix) || path.endsWith('/function/arguments') || extended.has(field)) continue;
-          if (!overAQuarter.some((start) => field.tail.includes(start))) release(field);
+          if (field.tail.length <= FIELD_SWITCH_RELEASE_MAX) release(field);
         }
       });
       return sendDecided();

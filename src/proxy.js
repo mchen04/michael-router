@@ -671,7 +671,8 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
   const parser = createSSEParser();
   const scrubber = createStreamScrubber(ctx.redactor.values);
   let settled = false;
-  let emitted = false;
+  let committed = false;
+  let preCommit = '';
   /** @type {(v?: unknown) => void} */
   let settle = () => {};
   ctx.waitUntil(new Promise((resolve) => (settle = resolve)));
@@ -706,17 +707,19 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
   function onAbort() {
     if (ctx.request.signal.aborted) return finish({ kind: 'aborted' });
     const e = timeoutChunk();
-    if (target.automatic && !emitted) target.failure = { reason: classifyFallback({ network: true }), retryAfter: null };
+    if (target.automatic && !committed) target.failure = { reason: classifyFallback({ network: true }), retryAfter: null };
     finish({ kind: 'error', code: e.code, message: e.message });
   }
   signal.addEventListener('abort', onAbort, { once: true });
   if (signal.aborted) onAbort();
   /** @param {ReadableStreamDefaultController<Uint8Array>} controller @param {string} out @param {Parameters<typeof finish>[0]} outcome */
   const end = (controller, out, outcome) => {
+    const payload = committed && preCommit ? preCommit + out : out;
+    preCommit = '';
     try {
-      if (out) {
-        controller.enqueue(ENCODER.encode(out));
-        emitted = true;
+      if (payload) {
+        controller.enqueue(ENCODER.encode(payload));
+        committed = true;
       }
       controller.close();
     } catch {
@@ -736,12 +739,15 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
             for (const item of done ? parser.end() : parser.push(value)) {
               const embeddedError = target.automatic && 'data' in item ? bodyError(parseJson(item.data)) : null;
               const step = embeddedError ? { error: embeddedError } : tap.onItem(item);
-              if (step.out) out += scrubber.push(step.out);
+              if (step.out) {
+                if (!step.out.startsWith(':')) committed = true;
+                out += scrubber.push(step.out);
+              }
               if (step.error) {
                 // Normalized and scrubbed; anything after it (including a [DONE]) is dropped.
                 const info = errorInfo(step.error);
                 const reason = classifyFallback({ provider, status: info.httpCode, info });
-                if (target.automatic && !emitted && !out && reason) target.failure = { reason, retryAfter: res.headers.get('retry-after') };
+                if (target.automatic && !committed && reason) target.failure = { reason, retryAfter: res.headers.get('retry-after') };
                 const special = info.httpCode ? mapUpstreamStatus(provider, info.httpCode, info).code : null;
                 const e = errorChunk(special ?? info.code ?? 'provider_error', info.message ?? 'Upstream stream error.');
                 return end(controller, out + scrubber.end() + e.text, { kind: 'error', code: e.code, message: e.message });
@@ -749,18 +755,23 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
               if (step.done) return end(controller, out + scrubber.end() + DONE, { kind: 'done' });
             }
             if (done) {
-              if (target.automatic && !emitted && !out) target.failure = { reason: classifyFallback({ network: true }), retryAfter: res.headers.get('retry-after') };
+              if (target.automatic && !committed) target.failure = { reason: classifyFallback({ network: true }), retryAfter: res.headers.get('retry-after') };
               const e = errorChunk('upstream_stream_incomplete', `The ${PROVIDERS[provider].label} stream ended before it completed.`);
               return end(controller, out + scrubber.end() + e.text, { kind: 'error', code: e.code, message: e.message });
             }
             if (out) {
-              emitted = true;
-              return controller.enqueue(ENCODER.encode(out));
+              if (target.automatic && !committed) {
+                if (preCommit.length < 16384) preCommit += out;
+                continue;
+              }
+              const payload = preCommit ? preCommit + out : out;
+              preCommit = '';
+              return controller.enqueue(ENCODER.encode(payload));
             }
           }
         } catch {
           if (ctx.request.signal.aborted) return end(controller, '', { kind: 'aborted' });
-          if (target.automatic && !emitted) target.failure = { reason: classifyFallback({ network: true }), retryAfter: res.headers.get('retry-after') };
+          if (target.automatic && !committed) target.failure = { reason: classifyFallback({ network: true }), retryAfter: res.headers.get('retry-after') };
           const e = deadline.timedOut ? timeoutChunk() : errorChunk('upstream_stream_incomplete', `The ${PROVIDERS[provider].label} stream broke before it completed.`);
           end(controller, scrubber.end() + e.text, { kind: 'error', code: e.code, message: e.message });
         }

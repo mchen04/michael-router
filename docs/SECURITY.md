@@ -253,11 +253,15 @@ the fake providers and real dev-server processes:
   - Replies keep key-shaped text because long links, ids and sealed provider data
     (`encrypted_content`) have the same shape. Replacing them broke links in tool calls and made
     OpenAI refuse its own reasoning items.
-  - In a stream, an event waits while its text ends in what may be the start of a configured value,
-    so a value split across events is still replaced. Comments never wait. When the reply moves on
-    from any field except tool arguments, such as from text to a tool call, up to the first quarter
-    of a value may be sent.
-  - Not covered in replies: a value cut short because the reply ended inside it, a value split
+  - In a stream, an event waits only while its trailing contiguous printable-ASCII token (capped at
+    1024 characters) has not reached a delimiter (whitespace, control character or non-ASCII),
+    non-empty `finish_reason`, or stream end — never by comparing partial prefixes against
+    configured values, so chunk boundaries and timing cannot act as a secret-prefix oracle. Comments
+    never wait. When a choice moves on to another joined field (other than tool arguments), a short
+    trailing token (up to 16 characters, with any complete configured value already redacted) is
+    released and remembered so it cannot hold back the rest of the reply.
+  - Not covered in replies: a value cut short because the reply ended inside it, a whitespace-containing
+    plaintext password split across a whitespace boundary between stream events, a value split
     between separate content parts or `logprobs` tokens, and a value the model encodes or spells
     out. The router itself puts no configured value in a prompt; the provider's key goes upstream
     only in the auth header.

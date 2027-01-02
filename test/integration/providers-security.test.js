@@ -3,7 +3,7 @@ import { createServer } from 'node:http';
 import { after, before, beforeEach, test } from 'node:test';
 import { ROUTES } from '../../src/handler.js';
 import { PRICING, SMOKE_MODELS } from '../../src/pricing.js';
-import { bearer, fakeClock, WRONG_PASSWORD } from '../helpers/fixtures.js';
+import { bearer, fakeClock, PASSWORD, WRONG_PASSWORD } from '../helpers/fixtures.js';
 import { makeHarness } from '../helpers/harness.js';
 
 const primary = 'primary-SENTINEL-provider-key';
@@ -263,4 +263,38 @@ test('routed upstream requests receive medium effort only for direct providers',
     else if (provider === 'openrouter') assert.equal(Object.hasOwn(body, 'reasoning_effort'), false);
     else assert.equal(body.reasoning_effort, 'medium');
   }
+});
+
+test('streaming responses do not expose a prefix-buffering oracle for configured secrets to shared-password callers', async () => {
+  const h = await harness();
+  const runProbe = async (prefix, nextChar) => {
+    answer = (_req, res) => {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write(chunk({ choices: [{ index: 0, delta: { content: prefix }, finish_reason: null }] }));
+      setTimeout(() => {
+        res.write(chunk({ choices: [{ index: 0, delta: { content: nextChar }, finish_reason: null }] }));
+        setTimeout(() => {
+          res.end(chunk({ choices: [{ index: 0, delta: { content: ' !' }, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n');
+        }, 25);
+      }, 25);
+    };
+    const res = await h.handler(new Request('http://localhost/v1/chat/completions', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', ...bearer(PASSWORD) },
+      body: JSON.stringify({ model: 'openrouter/free', stream: true, messages: [{ role: 'user', content: 'ping' }] }),
+    }), { remoteAddress: '127.0.0.1', waitUntil: () => {} });
+    assert.equal(res.status, 200);
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    const reads = [];
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      reads.push(decoder.decode(value));
+    }
+    return reads.map((r) => (r.match(/^data: /gm) ?? []).length);
+  };
+  const secretProbe = await runProbe(primary.slice(0, 8), primary[8]);
+  const nonSecretProbe = await runProbe('zzzzzzzz', 'q');
+  assert.deepEqual(secretProbe, nonSecretProbe);
 });
