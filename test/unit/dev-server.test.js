@@ -1,9 +1,12 @@
 // The node:http <-> Web Request/Response adapter: per-chunk streaming, request bodies,
 // client-disconnect aborts, waitUntil tracking, static files with the vercel.json headers.
 import assert from 'node:assert/strict';
+import net from 'node:net';
 import { test } from 'node:test';
 import { readFileSync, readdirSync } from 'node:fs';
+import { startFakeProviders } from '../../dev/fake-providers.js';
 import { SECURITY_HEADERS, startDevServer } from '../../dev/server.js';
+import { baseEnv, bearer } from '../helpers/fixtures.js';
 
 test('responses stream chunk by chunk; request bodies arrive; socket address is passed', async () => {
   /** @type {any} */
@@ -165,5 +168,94 @@ test('static files from public/ with the same security headers as vercel.json; A
     assert.deepEqual(handled, ['/v1/models', '/control', '/control/health', '/api/router']);
   } finally {
     await dev.close();
+  }
+});
+
+/** Send a raw HTTP/1.1 request over TCP so Node's client URL normalizer does not alter req.url. */
+function rawHttp(port, requestLine, headers = {}) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    let raw = '';
+    socket.setTimeout(3000, () => {
+      socket.destroy();
+      reject(new Error(`rawHttp timed out for ${requestLine}`));
+    });
+    socket.on('error', reject);
+    socket.on('data', (chunk) => { raw += chunk.toString('utf8'); });
+    socket.on('end', () => {
+      const sep = raw.indexOf('\r\n\r\n');
+      const head = sep === -1 ? raw : raw.slice(0, sep);
+      const body = sep === -1 ? '' : raw.slice(sep + 4);
+      const status = Number(/^HTTP\/1\.\d (\d{3})\b/.exec(head)?.[1] ?? 0);
+      resolve({ status, head, body });
+    });
+    const lines = [requestLine, ...Object.entries(headers).map(([k, v]) => `${k}: ${v}`), 'Connection: close', '', ''];
+    socket.write(lines.join('\r\n'));
+  });
+}
+
+test('dev server rejects protocol-relative, backslash, and malformed request targets and enforces local Origin against bound port', async () => {
+  const env = await baseEnv();
+  const dev = await startDevServer({ port: 0, env });
+  const auth = bearer().authorization;
+  try {
+    // Protocol-relative and backslash targets must never hijack Origin or route to static/500.
+    for (const target of [
+      '//evil.com/control/health',
+      '/\\evil.com/control/health',
+      '//[bad/control/health',
+      '//v1/models',
+      '/v1\\models',
+    ]) {
+      const res = await rawHttp(dev.port, `GET ${target} HTTP/1.1`, {
+        Host: `127.0.0.1:${dev.port}`,
+        Authorization: auth,
+        Origin: 'http://evil.com',
+      });
+      assert.equal(res.status, 400, `${target} must return 400, got ${res.status}`);
+    }
+
+    // Valid local Origins matching the bound port are allowed.
+    for (const host of [`127.0.0.1:${dev.port}`, `localhost:${dev.port}`]) {
+      const res = await rawHttp(dev.port, 'GET /control/health HTTP/1.1', {
+        Host: host,
+        Authorization: auth,
+        Origin: `http://${host}`,
+      });
+      assert.equal(res.status, 200, `same-origin local ${host} must be allowed, got ${res.status}: ${res.body}`);
+    }
+
+    // Untrusted Host or mismatched Origin (including wrong localhost port) must be rejected with 403.
+    for (const [host, origin] of [
+      [`127.0.0.1:${dev.port}`, 'http://evil.com'],
+      ['evil.com', 'http://evil.com'],
+      ['localhost:9999', 'http://localhost:9999'],
+      [`localhost:${dev.port}`, `http://127.0.0.1:${dev.port}`],
+    ]) {
+      const res = await rawHttp(dev.port, 'GET /control/health HTTP/1.1', {
+        Host: host,
+        Authorization: auth,
+        Origin: origin,
+      });
+      assert.equal(res.status, 403, `Host=${host} Origin=${origin} must return 403, got ${res.status}`);
+      assert.match(res.body, /cross_origin_forbidden/);
+    }
+  } finally {
+    await dev.close();
+  }
+});
+
+test('fake-providers rejects malformed and protocol-relative request targets with 400 without crashing', async () => {
+  const fake = await startFakeProviders({ port: 0 });
+  const port = Number(new URL(fake.url).port);
+  try {
+    for (const target of ['//[bad', '//evil.com/claude/v1/messages', '/\\evil.com/claude/v1/messages']) {
+      const res = await rawHttp(port, `GET ${target} HTTP/1.1`, { Host: `127.0.0.1:${port}` });
+      assert.equal(res.status, 400, `${target} must return 400, got ${res.status}`);
+    }
+    const ok = await fetch(`${fake.url}/__requests`);
+    assert.equal(ok.status, 200);
+  } finally {
+    await fake.close();
   }
 });

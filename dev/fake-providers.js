@@ -379,62 +379,77 @@ export async function startFakeProviders({ port = 0, host = '127.0.0.1', scenari
   };
 
   const server = http.createServer(async (req, res) => {
-    const url = new URL(req.url ?? '/', 'http://localhost');
-    const chunks = [];
-    let size = 0;
-    for await (const chunk of req) {
-      size += chunk.length;
-      if (size > MAX_BODY) return sendJson(res, 413, { error: { message: 'request too large' } });
-      chunks.push(chunk);
-    }
-    const raw = Buffer.concat(chunks).toString('utf8');
-
-    if (url.pathname === '/__requests') {
-      if (req.method === 'DELETE') {
-        requests.length = 0;
-        return sendJson(res, 200, { ok: true });
-      }
-      return sendJson(res, 200, requests);
-    }
-    if (url.pathname === '/__admin' && req.method === 'POST') {
-      try {
-        const o = JSON.parse(raw);
-        if (typeof o.scenario === 'string') defaults.scenario = o.scenario;
-        if (Number.isInteger(o.latency_ms) && o.latency_ms >= 0) defaults.latencyMs = o.latency_ms;
-        return sendJson(res, 200, { scenario: defaults.scenario, latency_ms: defaults.latencyMs });
-      } catch {
-        return sendJson(res, 400, { error: { message: 'invalid JSON' } });
-      }
-    }
-    const m = /^\/(claude|gemini|openrouter)(\/.*)$/.exec(url.pathname);
-    if (!m) return sendJson(res, 404, { error: { message: 'not found' } });
-    const [, provider, path] = m;
-    let body = null;
     try {
-      body = raw ? JSON.parse(raw) : null;
-    } catch {
-      body = null;
-    }
-    const record = { id: nextId++, provider, method: String(req.method), path, headers: { ...req.headers }, raw, body, aborted: false, completed: false };
-    requests.push(record);
-    res.on('close', () => {
-      if (!res.writableFinished) record.aborted = true;
-    });
+      const rawUrl = req.url ?? '/';
+      if (!rawUrl.startsWith('/') || rawUrl.startsWith('//') || rawUrl.split(/[?#]/, 1)[0].includes('\\') || /[\x00-\x1f\x7f]/.test(rawUrl)) {
+        return sendJson(res, 400, { error: { message: 'bad request' } });
+      }
+      let url;
+      try {
+        url = new URL(rawUrl, 'http://localhost');
+      } catch {
+        return sendJson(res, 400, { error: { message: 'bad request' } });
+      }
+      if (url.origin !== 'http://localhost') return sendJson(res, 400, { error: { message: 'bad request' } });
+      const chunks = [];
+      let size = 0;
+      for await (const chunk of req) {
+        size += chunk.length;
+        if (size > MAX_BODY) return sendJson(res, 413, { error: { message: 'request too large' } });
+        chunks.push(chunk);
+      }
+      const raw = Buffer.concat(chunks).toString('utf8');
 
-    const r = reply(provider, String(req.method), path, req.headers, body, defaults);
-    const firstByteMs = r.firstByteMs ?? defaults.latencyMs;
-    if (firstByteMs > 0) await sleep(firstByteMs);
-    if (res.destroyed) return;
-    res.writeHead(r.status, r.headers ?? {});
-    for (let i = 0; i < r.frames.length; i++) {
+      if (url.pathname === '/__requests') {
+        if (req.method === 'DELETE') {
+          requests.length = 0;
+          return sendJson(res, 200, { ok: true });
+        }
+        return sendJson(res, 200, requests);
+      }
+      if (url.pathname === '/__admin' && req.method === 'POST') {
+        try {
+          const o = JSON.parse(raw);
+          if (typeof o.scenario === 'string') defaults.scenario = o.scenario;
+          if (Number.isInteger(o.latency_ms) && o.latency_ms >= 0) defaults.latencyMs = o.latency_ms;
+          return sendJson(res, 200, { scenario: defaults.scenario, latency_ms: defaults.latencyMs });
+        } catch {
+          return sendJson(res, 400, { error: { message: 'invalid JSON' } });
+        }
+      }
+      const m = /^\/(claude|gemini|openrouter)(\/.*)$/.exec(url.pathname);
+      if (!m) return sendJson(res, 404, { error: { message: 'not found' } });
+      const [, provider, path] = m;
+      let body = null;
+      try {
+        body = raw ? JSON.parse(raw) : null;
+      } catch {
+        body = null;
+      }
+      const record = { id: nextId++, provider, method: String(req.method), path, headers: { ...req.headers }, raw, body, aborted: false, completed: false };
+      requests.push(record);
+      res.on('close', () => {
+        if (!res.writableFinished) record.aborted = true;
+      });
+
+      const r = reply(provider, String(req.method), path, req.headers, body, defaults);
+      const firstByteMs = r.firstByteMs ?? defaults.latencyMs;
+      if (firstByteMs > 0) await sleep(firstByteMs);
       if (res.destroyed) return;
-      if (i > 0 && r.stepMs) await sleep(r.stepMs);
-      if (res.destroyed) return;
-      res.write(r.frames[i]);
+      res.writeHead(r.status, r.headers ?? {});
+      for (let i = 0; i < r.frames.length; i++) {
+        if (res.destroyed) return;
+        if (i > 0 && r.stepMs) await sleep(r.stepMs);
+        if (res.destroyed) return;
+        res.write(r.frames[i]);
+      }
+      res.end(() => {
+        record.completed = true;
+      });
+    } catch {
+      if (!res.headersSent) sendJson(res, 500, { error: { message: 'internal error' } });
+      else res.destroy();
     }
-    res.end(() => {
-      record.completed = true;
-    });
   });
 
   await new Promise((resolve) => server.listen(port, host, () => resolve(undefined)));
