@@ -56,7 +56,7 @@ function geminiUsage(u) {
 }
 
 function prepareChat(body, bytes) {
-  if (body.stream !== true) return { payload: bytes, stream: false, stripUsageOnly: false };
+  if (body.stream !== true) return { payload: bytes ?? JSON.stringify(body), stream: false, stripUsageOnly: false };
   const asked = body.stream_options?.include_usage === true;
   const streamOptions = isObject(body.stream_options) ? body.stream_options : {};
   const payload = JSON.stringify({ ...body, stream_options: { ...streamOptions, include_usage: true } });
@@ -155,7 +155,7 @@ export const gemini = {
     const thinking = body.extra_body?.google?.thinking_config;
     const native = isObject(thinking) && (Object.hasOwn(thinking, 'thinking_level') || Object.hasOwn(thinking, 'thinking_budget'));
     const request = defaultEffort(body, native);
-    return prepareChat(request, request === body ? bytes : JSON.stringify(request));
+    return prepareChat(request, request === body ? bytes : null);
   },
   usage: geminiUsage,
   prepareImages: prepareGeminiImages,
@@ -173,7 +173,7 @@ export const openai = {
       const { max_tokens: maxTokens, ...rest } = request;
       request = Object.hasOwn(rest, 'max_completion_tokens') ? rest : { ...rest, max_completion_tokens: maxTokens };
     }
-    return prepareChat(request, request === body ? bytes : JSON.stringify(request));
+    return prepareChat(request, request === body ? bytes : null);
   },
   usage: normalizeUsage,
   imagesPath: '/v1/images/generations',

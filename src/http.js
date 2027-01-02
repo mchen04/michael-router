@@ -1,6 +1,8 @@
 // Shared HTTP helpers: JSON responses, the OpenAI-style error envelope, bounded JSON body reads.
 import { Buffer } from 'node:buffer';
 
+const UTF8_FATAL = new TextDecoder('utf-8', { fatal: true });
+
 /** An error that maps directly to a gateway_error response. */
 export class GatewayError extends Error {
   /**
@@ -77,10 +79,15 @@ export async function readBody(request, maxBytes) {
       chunks.push(value);
     }
   }
-  const bytes = Buffer.concat(chunks);
+  const bytes =
+    size === 0
+      ? Buffer.alloc(0)
+      : chunks.length === 1
+        ? Buffer.from(chunks[0].buffer, chunks[0].byteOffset, chunks[0].byteLength)
+        : Buffer.concat(chunks, size);
   let parsed;
   try {
-    parsed = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    parsed = JSON.parse(UTF8_FATAL.decode(bytes));
   } catch {
     throw new GatewayError(400, 'invalid_json', 'Request body is not valid JSON.');
   }

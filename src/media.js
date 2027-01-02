@@ -61,22 +61,43 @@ const MEDIA_BLOCK_TYPES = new Set(['image', 'audio', 'video']);
 const authHeaders = (key) => ({ 'x-goog-api-key': key });
 
 function scrubMedia(body, values) {
+  let changed = false;
   const scrubBlock = (block) => {
     if (!isObject(block) || !MEDIA_BLOCK_TYPES.has(block.type) || typeof block.data !== 'string') {
-      return scrubParsed(block, values).safe;
+      const r = scrubParsed(block, values);
+      if (r.changed) changed = true;
+      return r.safe;
     }
     const { data, ...rest } = block;
-    return { .../** @type {Record<string, unknown>} */ (scrubParsed(rest, values).safe), data: scrubMediaData(data, values) };
+    const safeRest = scrubParsed(rest, values);
+    const safeData = scrubMediaData(data, values);
+    if (!safeRest.changed && safeData === data) return block;
+    changed = true;
+    return { .../** @type {Record<string, unknown>} */ (safeRest.safe), data: safeData };
   };
-  if (!Array.isArray(body.steps)) return scrubParsed(body, values).safe;
+  if (!Array.isArray(body.steps)) return scrubParsed(body, values);
   const { steps, ...rest } = body;
-  const safeRest = /** @type {Record<string, unknown>} */ (scrubParsed(rest, values).safe);
+  const safeRest = scrubParsed(rest, values);
+  if (safeRest.changed) changed = true;
   const safeSteps = steps.map((step) => {
-    if (!isObject(step) || !Array.isArray(step.content)) return scrubParsed(step, values).safe;
+    if (!isObject(step) || !Array.isArray(step.content)) {
+      const r = scrubParsed(step, values);
+      if (r.changed) changed = true;
+      return r.safe;
+    }
     const { content, ...stepRest } = step;
-    return { .../** @type {Record<string, unknown>} */ (scrubParsed(stepRest, values).safe), content: content.map(scrubBlock) };
+    const safeStepRest = scrubParsed(stepRest, values);
+    let contentChanged = false;
+    const safeContent = content.map((block) => {
+      const safe = scrubBlock(block);
+      if (safe !== block) contentChanged = true;
+      return safe;
+    });
+    if (!safeStepRest.changed && !contentChanged) return step;
+    changed = true;
+    return { .../** @type {Record<string, unknown>} */ (safeStepRest.safe), content: safeContent };
   });
-  return { ...safeRest, steps: safeSteps };
+  return changed ? { safe: { .../** @type {Record<string, unknown>} */ (safeRest.safe), steps: safeSteps }, changed: true } : { safe: body, changed: false };
 }
 
 async function createInteraction(ctx, target, payload) {
@@ -130,7 +151,7 @@ async function createInteraction(ctx, target, payload) {
       if (!isObject(body)) {
         return { error: upstreamError(ctx, target, { status: 502, code: 'provider_error', message: 'Unreadable response from the Gemini Interactions API.', upstreamStatus: res.status, billable: true }) };
       }
-      return { body };
+      return { body, rawBytes: read.bytes };
     }
   } finally {
     deadline.clear();
@@ -138,7 +159,7 @@ async function createInteraction(ctx, target, payload) {
 }
 
 export async function interactions(ctx) {
-  const { json } = await readBody(ctx.request, MAX_BODY_BYTES);
+  const { bytes, json } = await readBody(ctx.request, MAX_BODY_BYTES);
   for (const name of ['agent', 'agent_config', 'environment', 'webhook_config']) {
     if (Object.hasOwn(json, name)) throw new GatewayError(400, 'unsupported_parameter', `"${name}" is not supported on /v1/interactions.`);
   }
@@ -150,11 +171,14 @@ export async function interactions(ctx) {
   ctx.log.model = model;
   requireKey(ctx, provider);
   const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
-  const { error, body } = await createInteraction(ctx, target, JSON.stringify(json));
+  const { error, body, rawBytes } = await createInteraction(ctx, target, bytes);
   if (error) return error;
   const usage = normalizeInteractionUsage(body);
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
-  return jsonResponse(200, scrubMedia(body, ctx.redactor.values), target.headers);
+  const { safe, changed } = scrubMedia(body, ctx.redactor.values);
+  return changed
+    ? jsonResponse(200, safe, target.headers)
+    : new Response(rawBytes, { status: 200, headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers } });
 }
 
 export async function geminiImages(ctx, target, json) {
@@ -190,7 +214,7 @@ export async function geminiImages(ctx, target, json) {
   return jsonResponse(200, {
     created: Math.floor(ctx.now() / 1000),
     output_format: images[0].mime_type === 'image/png' ? 'png' : images[0].mime_type === 'image/webp' ? 'webp' : 'jpeg',
-    data: images.map((block) => ({ b64_json: scrubMediaData(block.data, ctx.redactor.values) })),
+    data: images.map((block) => ({ b64_json: scrubMediaData(block.data, ctx.redactor.values, true) })),
     ...(usage ? { usage } : {}),
   }, target.headers);
 }

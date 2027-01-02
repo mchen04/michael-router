@@ -130,7 +130,7 @@ function prepare(ctx, { provider, model, upstreamModel }, json, bytes) {
   const p = PASSTHROUGH[provider];
   if (upstreamModel && upstreamModel !== json.model) {
     json = { ...json, model: upstreamModel };
-    bytes = ENCODER.encode(JSON.stringify(json));
+    bytes = null;
   }
   const r = p.prepare(json, bytes);
   return { url: baseUrl + p.chatPath, payload: r.payload, stream: r.stream, dropped: [], includeUsage: false, stripUsageOnly: r.stripUsageOnly };
@@ -204,7 +204,7 @@ async function automaticCompletion(ctx, json) {
     ctx.error = null;
     const target = { ...routeModel(model), automatic: true, deadlineAtMs, failure: null, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
     const body = { ...json, model };
-    const response = await chatAttempt(ctx, body, ENCODER.encode(JSON.stringify(body)), target);
+    const response = await chatAttempt(ctx, body, null, target);
     if (!target.failure) {
       response.headers.set('x-router-fallback', skipped.map((s) => `${s.provider}:${s.reason}`).join(','));
       return response;
@@ -335,18 +335,28 @@ async function chatAttempt(ctx, json, bytes, target) {
 
 /**
  * Scrub an Images API response, scanning strict base64 `b64_json` blobs for configured secrets
- * (>= 8 chars) while scrubbing all other fields normally.
+ * (>= 8 chars) while scrubbing all other fields normally. Skips JSON.stringify when unchanged.
  * @param {Record<string, any>} body @param {string[]} values
+ * @returns {{out: string | null, changed: boolean}}
  */
 function scrubImages(body, values) {
   const { data, ...rest } = body;
-  const safeRest = /** @type {Record<string, unknown>} */ (scrubParsed(rest, values).safe);
+  const safeRest = scrubParsed(rest, values);
+  let changed = safeRest.changed;
   const safeData = data.map((/** @type {any} */ item) => {
-    if (!isObject(item) || typeof item.b64_json !== 'string') return scrubParsed(item, values).safe;
+    if (!isObject(item) || typeof item.b64_json !== 'string') {
+      const r = scrubParsed(item, values);
+      if (r.changed) changed = true;
+      return r.safe;
+    }
     const { b64_json, ...itemRest } = item;
-    return { .../** @type {Record<string, unknown>} */ (scrubParsed(itemRest, values).safe), b64_json: scrubMediaData(b64_json, values) };
+    const safeItemRest = scrubParsed(itemRest, values);
+    const safeB64 = scrubMediaData(b64_json, values);
+    if (!safeItemRest.changed && safeB64 === b64_json) return item;
+    changed = true;
+    return { .../** @type {Record<string, unknown>} */ (safeItemRest.safe), b64_json: safeB64 };
   });
-  return JSON.stringify({ ...safeRest, data: safeData });
+  return changed ? { out: JSON.stringify({ .../** @type {Record<string, unknown>} */ (safeRest.safe), data: safeData }), changed: true } : { out: null, changed: false };
 }
 
 /** POST /v1/images/generations (OpenAI gpt-image-* and Gemini image models) @param {any} ctx @returns {Promise<Response>} */
@@ -430,8 +440,8 @@ export async function imageGenerations(ctx) {
       `The generated images exceed the ${MAX_RESPONSE_BYTES / 1e6} MB response limit: request fewer images, a smaller size, or output_format "jpeg" or "webp" with a lower output_compression.`,
     );
   }
-  const out = scrubImages(body, ctx.redactor.values);
-  const tooLarge = Buffer.byteLength(out) > MAX_RESPONSE_BYTES;
+  const scrubbed = scrubImages(body, ctx.redactor.values);
+  const tooLarge = scrubbed.changed ? Buffer.byteLength(/** @type {string} */ (scrubbed.out)) > MAX_RESPONSE_BYTES : false;
   recordUsage(ctx, { provider, model, error: tooLarge, billable: true, usage, usageFinal: usage !== null });
   if (tooLarge) {
     throw new GatewayError(
@@ -440,7 +450,10 @@ export async function imageGenerations(ctx) {
       `The generated images exceed the ${MAX_RESPONSE_BYTES / 1e6} MB response limit: request fewer images, a smaller size, or output_format "jpeg" or "webp" with a lower output_compression.`,
     );
   }
-  return new Response(out, { status: res.status, headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers } });
+  return new Response(scrubbed.changed ? scrubbed.out : rawBytes, {
+    status: res.status,
+    headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers },
+  });
 }
 
 export async function decisions(ctx) {
