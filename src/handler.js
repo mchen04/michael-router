@@ -261,10 +261,7 @@ export function createHandler(options = {}) {
     }
     ctx.redactor = ctx.redactor.with([presented]);
     const adminRequired = /^\/control(?:\/|$)/.test(path ?? '');
-    if (adminRequired && !adminAuthenticator) {
-      return ctx.fail(503, 'server_misconfigured', `Admin access requires valid ${config.adminProblems.join(', ')}. Set exactly one admin password variable.`);
-    }
-    if ((!authenticator && !adminAuthenticator) || !store) return ctx.fail(503, 'server_misconfigured', 'Server authentication is unavailable.');
+    if (!store) return ctx.fail(503, 'server_misconfigured', 'Server authentication is unavailable.');
     ctx.source = resolveSource(ctx.request, config, platform.remoteAddress);
     const limiter = createLimiter({ store: ctx.store, limits: config.limiter, now });
     const currentMs = now();
@@ -292,6 +289,10 @@ export function createHandler(options = {}) {
         cleanSources.delete(ctx.source.id);
         ctx.waitUntil(limiter.release(ctx.source.id));
         return ctx.fail(429, pre.code, REJECTIONS[pre.code], { 'retry-after': String(pre.retryAfter) });
+      }
+      if ((!authenticator && !adminAuthenticator) || (adminRequired && !adminAuthenticator)) {
+        ctx.waitUntil(limiter.release(ctx.source.id));
+        return ctx.fail(503, 'server_misconfigured', 'Server authentication is unavailable.');
       }
       const t = performance.now();
       try {
@@ -342,8 +343,9 @@ export function createHandler(options = {}) {
       }
     }
     ctx.authenticated = true;
+    ctx.isAdmin = isAdmin;
     if (adminRequired && !isAdmin) return ctx.fail(403, 'admin_required', 'An admin password is required for control routes.');
-    if (!configured) return ctx.fail(503, 'server_misconfigured', misconfigured);
+    if (!configured) return ctx.fail(503, 'server_misconfigured', isAdmin ? misconfigured : 'Server is misconfigured.');
     ctx.keys = keyResolver.resolve(pre.keys, (provider) =>
       ctx.events.record({
         kind: 'gateway',

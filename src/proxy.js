@@ -146,10 +146,13 @@ function safeContentType(raw, redact) {
 /** @param {any} ctx @param {string} provider */
 export function requireKey(ctx, provider) {
   if (!ctx.keys[provider].configured) {
+    const label = PROVIDERS[provider].label;
     throw new GatewayError(
       503,
       'provider_not_configured',
-      `Provider "${PROVIDERS[provider].label}" has no API key: set ${PROVIDERS[provider].keyEnv} on the server or store one with "mrouter keys set ${PROVIDERS[provider].label}".`,
+      ctx.isAdmin
+        ? `Provider "${label}" has no API key: set ${PROVIDERS[provider].keyEnv} on the server or store one with "mrouter keys set ${label}".`
+        : `Provider "${label}" is not configured.`,
     );
   }
 }

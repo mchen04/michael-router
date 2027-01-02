@@ -538,7 +538,7 @@ messages are kept but scrubbed of anything key-like and truncated to 1000 charac
 | 429 | `source_blocked` | too many wrong passwords: the source is blocked, even for the right password | after `Retry-After` |
 | 429 | `auth_busy` | too many concurrent authentications from this source | after `Retry-After` (1 s) |
 | 500 | `internal_error` | unexpected gateway failure | maybe |
-| 503 | `server_misconfigured` | configuration missing or invalid; variable names require successful authentication | no: fix the deployment |
+| 503 | `server_misconfigured` | configuration missing or invalid; variable names require a verified admin credential | no: fix the deployment |
 | 503 | `store_unavailable` | the store failed, did not connect within 5 s, answered slower than 1.5 s, or its schema is missing or older than the code; the request was refused | yes, with backoff |
 | 503 or 429 | `all_providers_unavailable` | every automatic step failed or was skipped (§2.1) | after `Retry-After`; configure missing keys separately |
 | 503 | `provider_not_configured` | the routed provider has no key | no: configure a key |
@@ -685,7 +685,8 @@ Set `ROUTER_ADMIN_PASSWORD_HASH` or `ROUTER_ADMIN_PASSWORD`, never both.
 The format, minimum length, newline handling and verification rules match the user credential.
 Use distinct passwords; a credential that matches the user password cannot gain admin access.
 Admin configuration errors affect `/control/*` only.
-Missing admin configuration returns 503 `server_misconfigured`, naming the admin variables.
+Missing or malformed admin configuration fails closed after the shared limiter check with a generic 503 `server_misconfigured` (without naming environment variables).
+Detailed server configuration variable names and provider setup hints are returned only to a verified admin credential; shared-password users receive generic 503 messages.
 A request with no bearer credential still returns 401.
 
 Every control path and rewrite requires admin access, including health, key verification, usage and errors.
