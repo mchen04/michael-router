@@ -1,18 +1,9 @@
-# Upload allowlist for `vercel deploy` (gitignore syntax): nothing at the top level is uploaded
-# except what the deployment needs. See docs/DEPLOY.md step 5.
+# Upload allowlist for `vercel deploy` (gitignore syntax): Vercel serves only `public/` and
+# forwards `/v1/*` and `/control/*` to the Cloudflare Worker (no serverless functions uploaded).
+# See docs/DEPLOY.md step 5.
 /*
-!/api
-!/src
 !/public
-!/package.json
-!/package-lock.json
 !/vercel.json
-
-# Operator-only code: migrations run from the operator's migrate command, never in the deployment.
-/src/store/migrate.js
-
-# The Cloudflare Workers entry: wrangler deploys it, and nothing on Vercel imports it.
-/src/worker.js
 
 # Never upload secret-shaped files, even inside the allowlisted directories.
 .env*

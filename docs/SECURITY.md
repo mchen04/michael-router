@@ -4,8 +4,9 @@ Scope: the platform layer (authentication, limiter, store, key storage, events, 
 routes), the proxy (forwarding to the providers, streaming, usage recording), the deployment
 tooling in `scripts/` (§9) and the PostgreSQL store as a trust boundary (§10). In the live setup
 (`DEPLOY.md`), a Cloudflare Worker (`src/worker.js`) serves `/v1/*`, `/control/*` and `public/`,
-while Vercel serves its own copy of `public/` and forwards `/v1/*` and `/control/*` to the
-Worker (`api/router.js` remains deployed on Vercel with no route pointing at it). The settled
+while Vercel serves its own copy of `public/`, forwards `/v1/*` and `/control/*` to the
+Worker, and returns 404 for `/api/*` (`api/router.js` is excluded by `.vercelignore` and is not
+deployed on Vercel). The settled
 interfaces are in `DESIGN.md`; this file explains the security reasoning behind them and what the
 implementation does and does not protect against.
 
@@ -358,10 +359,9 @@ same rules as the gateway: a secret goes from its source to the stdin of the pro
 it, and nowhere else. The procedure that uses them is `DEPLOY.md`. The live API is deployed to
 the Cloudflare Worker from a clean clone (`wrangler.jsonc`, `src/`, `public/`) with
 `npx wrangler@4 deploy`, and its secrets are piped into `npx wrangler@4 secret put` (`DEPLOY.md`
-W.1, W.4). A Vercel deployment uploads only the `.vercelignore` allowlist (`api/`, `src/`,
-`public/`, `package.json`, `package-lock.json`, `vercel.json`, excluding `src/store/migrate.js`,
-`src/worker.js` and secret-shaped names such as `.env*` or `*.hash`), so local secret files in a
-checkout are not uploaded (`DEPLOY.md` step 5.2).
+W.1, W.4). A Vercel deployment uploads only the `.vercelignore` allowlist (`public/` and
+`vercel.json`, excluding `api/`, `src/`, and secret-shaped names such as `.env*` or `*.hash`), so
+neither `api/router.js` nor local secret files in a checkout are uploaded (`DEPLOY.md` step 5.2).
 
 ### 9.1 Key copy (`copy-keys-to-vercel.mjs`)
 

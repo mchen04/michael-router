@@ -45,15 +45,15 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
   `https://michael-router.michaelluochen1.workers.dev` under the same paths and adds
   `ROUTER_FORWARD_SECRET` (§4) to them as `x-router-forward-secret`. Vercel also serves its own
   copy of the static landing page from `public/` (`"framework": null`,
-  `outputDirectory: "public"`). The Vercel function `api/router.js` is still deployed with
-  `supportsCancellation: true` and `maxDuration: 300`, but no route points at it. The handler
+  `outputDirectory: "public"`) and returns 404 for `/api/*`. `api/router.js` is retained in-repo
+  for legacy/self-hosted use and is excluded from Vercel uploads by `.vercelignore` (no serverless
+  functions are declared in `vercel.json`). The handler
   uses the `__route` query parameter when the pathname is `/api/router`, else the pathname
   (Worker and dev server).
 - Placement / region: the Worker uses Cloudflare Smart Placement (`"placement": {"mode": "smart"}`
   in `wrangler.jsonc`) to run near the database; `GET /control/health` reports `region` and
   `commit` as `null` on the Worker because both come from Vercel environment variables
-  (`VERCEL_REGION`, `VERCEL_GIT_COMMIT_SHA`). `vercel.json` pins the unused Vercel function to
-  `"regions": ["cle1"]` (AWS us-east-2, next to Neon; `DEPLOY.md` step 5.1).
+  (`VERCEL_REGION`, `VERCEL_GIT_COMMIT_SHA`).
 - Durable store: PostgreSQL (Neon in production, through its pooled endpoint) behind the domain
   interface in `src/store/contract.js` (`src/store/postgres.js`; `src/store/memory.js`
   implements the same interface for `ROUTER_STORE=memory` and in-process tests). Every router
@@ -137,8 +137,8 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
 ```
 src/worker.js            Cloudflare Workers entry -> src/handler.js (live API; not uploaded to Vercel)
 wrangler.jsonc           Cloudflare Worker config (assets, smart placement, NODE_ENV=production)
-vercel.json              Vercel static hosting, security headers and /v1 + /control forwarding route
-api/router.js            Vercel entry: export default { fetch(request) } -> src/handler.js (deployed, no route points at it)
+vercel.json              Vercel static hosting, security headers, /v1 + /control forwarding route, and /api 404 block
+api/router.js            Legacy Vercel Node.js entry: export default { fetch(request) } -> src/handler.js (not uploaded to Vercel)
 src/handler.js           route table + top-level error boundary
 src/config.js            env parsing (frozen), defaults, provider table
 src/http.js              JSON responses, the OpenAI-style error envelope, bounded body reads
