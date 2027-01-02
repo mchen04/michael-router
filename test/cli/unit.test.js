@@ -206,17 +206,25 @@ test('atomic 0600 writes: dir tightened to 0700, files replaced by rename (never
 test('the --timeout budget covers headers and body together, not each one separately', async () => {
   const server = createServer((req, res) => {
     req.resume();
-    setTimeout(() => {
+    /** @type {ReturnType<typeof setTimeout> | undefined} */
+    let bodyTimer;
+    const headerTimer = setTimeout(() => {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.flushHeaders();
-      setTimeout(() => res.end('{"status":"ok"}'), 450);
-    }, 450);
+      bodyTimer = setTimeout(() => res.end('{"status":"ok"}'), 600);
+      bodyTimer.unref();
+    }, 600);
+    headerTimer.unref();
+    res.on('close', () => {
+      clearTimeout(headerTimer);
+      clearTimeout(bodyTimer);
+    });
   });
   await new Promise((resolve) => server.listen(0, '127.0.0.1', () => resolve(undefined)));
   try {
     const address = /** @type {import('node:net').AddressInfo} */ (server.address());
-    const client = createClient({ url: `http://127.0.0.1:${address.port}`, password: PASSWORD, timeoutMs: 700 });
-    await assert.rejects(client.get('/control/health'), (/** @type {any} */ err) => err.exitCode === EXIT.NETWORK && /within 0\.7 s/.test(err.message));
+    const client = createClient({ url: `http://127.0.0.1:${address.port}`, password: PASSWORD, timeoutMs: 900 });
+    await assert.rejects(client.get('/control/health'), (/** @type {any} */ err) => err.exitCode === EXIT.NETWORK && /within 0\.9 s/.test(err.message));
   } finally {
     server.closeAllConnections();
     await new Promise((resolve) => server.close(() => resolve(undefined)));

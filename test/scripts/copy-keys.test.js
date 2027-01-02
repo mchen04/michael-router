@@ -15,6 +15,7 @@ import { after, before, test } from 'node:test';
 import { parsePasswordHash, verifyPassword } from '../../src/auth.js';
 import { loadConfig } from '../../src/config.js';
 import { REPO, createFakeTools, makeScratchRoot } from '../helpers/fake-tools.js';
+import { ADMIN_PASSWORD } from '../helpers/fixtures.js';
 import { pathProblem, prohibitedRoots, validateManifest } from '../../scripts/copy-keys-to-vercel.mjs';
 
 const MARKER = 'SENTINEL';
@@ -634,4 +635,19 @@ test('admin passwords accept stdin hashing and cannot combine plaintext with a h
   const entry = { env: 'ROUTER_ADMIN_PASSWORD_HASH', source: { type: 'stdin' }, transform: 'scrypt-hash' };
   assert.equal(validateManifest({ ...base, entries: [entry] }).entries[0].transform, 'scrypt-hash');
   assert.throws(() => validateManifest({ ...base, entries: [entry, { env: 'ROUTER_ADMIN_PASSWORD', source: KEYCHAIN }] }), /not both/);
+});
+
+test('admin stdin transfer hashes the password and sends it only to the fake Vercel stdin', { skip }, async () => {
+  await configure({ vercel: { capture: ['ROUTER_ADMIN_PASSWORD_HASH'] } });
+  const file = await manifest([{ env: 'ROUTER_ADMIN_PASSWORD_HASH', source: { type: 'stdin' }, transform: 'scrypt-hash' }]);
+  const r = await runCopy(['--manifest', file, '--yes'], { input: ADMIN_PASSWORD });
+  assert.equal(r.code, 0, r.stderr || r.stdout);
+  const captured = await fakes.captured();
+  const hash = parsePasswordHash(captured.ROUTER_ADMIN_PASSWORD_HASH);
+  assert.ok(hash);
+  assert.equal(await verifyPassword(hash, ADMIN_PASSWORD), true);
+  const calls = await fakes.calls();
+  assert.deepEqual(adds(calls), ['ROUTER_ADMIN_PASSWORD_HASH']);
+  assert.ok(!r.stdout.includes(ADMIN_PASSWORD) && !r.stderr.includes(ADMIN_PASSWORD));
+  assert.ok(!JSON.stringify(calls).includes(ADMIN_PASSWORD));
 });

@@ -55,26 +55,40 @@ test('responses stream chunk by chunk; request bodies arrive; socket address is 
   }
 });
 
+/** @template T @param {Promise<T>} promise @param {number} [ms] */
+function withTimeout(promise, ms = 2000) {
+  /** @type {ReturnType<typeof setTimeout>} */
+  let id;
+  const timer = new Promise((resolve) => {
+    id = setTimeout(() => resolve('timeout'), ms);
+    id.unref();
+  });
+  return Promise.race([promise, timer]).finally(() => clearTimeout(id));
+}
+
 test('client disconnect aborts request.signal and cancels the response stream; waitUntil is awaited on close', async () => {
   /** @type {(v: string) => void} */
   let reportAbort = () => {};
   const aborted = new Promise((resolve) => (reportAbort = resolve));
-  let cancelled = false;
+  /** @type {(v: string) => void} */
+  let reportCancel = () => {};
+  const cancelled = new Promise((resolve) => (reportCancel = resolve));
   let backgroundDone = false;
+  const timer = { id: /** @type {ReturnType<typeof setInterval> | null} */ (null) };
   const dev = await startDevServer({
     port: 0,
     handler: async (request, /** @type {any} */ platform) => {
       request.signal.addEventListener('abort', () => reportAbort('aborted'));
       platform.waitUntil(new Promise((r) => setTimeout(r, 200)).then(() => (backgroundDone = true)));
-      const timer = { id: /** @type {any} */ (null) };
       return new Response(
         new ReadableStream({
           start(controller) {
             timer.id = setInterval(() => controller.enqueue(new TextEncoder().encode('data: tick\n\n')), 20);
+            timer.id.unref();
           },
           cancel() {
-            cancelled = true;
-            clearInterval(timer.id);
+            if (timer.id) clearInterval(timer.id);
+            reportCancel('cancelled');
           },
         }),
       );
@@ -86,11 +100,11 @@ test('client disconnect aborts request.signal and cancels the response stream; w
     const reader = /** @type {ReadableStreamDefaultReader<Uint8Array>} */ (res.body?.getReader());
     await reader.read();
     ac.abort();
-    const outcome = await Promise.race([aborted, new Promise((r) => setTimeout(() => r('timeout'), 2000))]);
-    assert.equal(outcome, 'aborted');
-    await new Promise((r) => setTimeout(r, 100));
-    assert.equal(cancelled, true);
+    const [abortOutcome, cancelOutcome] = await Promise.all([withTimeout(aborted), withTimeout(cancelled)]);
+    assert.equal(abortOutcome, 'aborted');
+    assert.equal(cancelOutcome, 'cancelled');
   } finally {
+    if (timer.id) clearInterval(timer.id);
     await dev.close();
   }
   assert.equal(backgroundDone, true, 'close() waits for tracked waitUntil promises');
@@ -100,10 +114,15 @@ test('a client that leaves before the handler returns still gets the response st
   /** @type {(v: string) => void} */
   let reportCancel = () => {};
   const cancelled = new Promise((resolve) => (reportCancel = resolve));
+  /** @type {() => void} */
+  let reportEntered = () => {};
+  const entered = new Promise((resolve) => (reportEntered = () => resolve(undefined)));
   const dev = await startDevServer({
     port: 0,
     handler: async (request) => {
-      await new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+      const abortWait = new Promise((resolve) => request.signal.addEventListener('abort', resolve, { once: true }));
+      reportEntered();
+      await abortWait;
       return new Response(
         new ReadableStream({
           pull: (controller) => controller.enqueue(new Uint8Array(1)),
@@ -115,10 +134,10 @@ test('a client that leaves before the handler returns still gets the response st
   try {
     const ac = new AbortController();
     const pending = fetch(`${dev.url}/v1/chat/completions`, { method: 'POST', body: '{}', signal: ac.signal }).catch(() => 'aborted');
-    await new Promise((r) => setTimeout(r, 100));
+    await entered;
     ac.abort();
     assert.equal(await pending, 'aborted');
-    assert.equal(await Promise.race([cancelled, new Promise((r) => setTimeout(() => r('timeout'), 2000))]), 'cancelled');
+    assert.equal(await withTimeout(cancelled), 'cancelled');
   } finally {
     await dev.close();
   }

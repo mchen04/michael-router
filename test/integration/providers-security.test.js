@@ -400,34 +400,50 @@ test('routed upstream requests receive medium effort only for direct providers',
 
 test('streaming responses do not expose a prefix-buffering oracle for configured secrets to shared-password callers', async () => {
   const h = await harness();
+  const encoder = new TextEncoder();
+  const originalFetch = globalThis.fetch;
   const runProbe = async (prefix, nextChar) => {
-    answer = (_req, res) => {
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
-      res.write(chunk({ choices: [{ index: 0, delta: { content: prefix }, finish_reason: null }] }));
-      setTimeout(() => {
-        res.write(chunk({ choices: [{ index: 0, delta: { content: nextChar }, finish_reason: null }] }));
-        setTimeout(() => {
-          res.end(chunk({ choices: [{ index: 0, delta: { content: ' !' }, finish_reason: 'stop' }] }) + 'data: [DONE]\n\n');
-        }, 25);
-      }, 25);
-    };
-    const res = await h.handler(new Request('http://localhost/v1/chat/completions', {
-      method: 'POST',
-      headers: { 'content-type': 'application/json', ...bearer(PASSWORD) },
-      body: JSON.stringify({ model: 'openrouter/free', stream: true, messages: [{ role: 'user', content: 'ping' }] }),
-    }), { remoteAddress: '127.0.0.1', waitUntil: () => {} });
-    assert.equal(res.status, 200);
-    const reader = res.body.getReader();
-    const decoder = new TextDecoder();
-    const reads = [];
-    for (;;) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      reads.push(decoder.decode(value));
+    const frames = [
+      chunk({ choices: [{ index: 0, delta: { content: prefix }, finish_reason: null }] }),
+      chunk({ choices: [{ index: 0, delta: { content: nextChar }, finish_reason: null }] }),
+      `${chunk({ choices: [{ index: 0, delta: { content: ' !' }, finish_reason: 'stop' }] })}data: [DONE]\n\n`,
+    ];
+    let index = 0;
+    globalThis.fetch = async () =>
+      new Response(
+        new ReadableStream(
+          {
+            pull(controller) {
+              if (index < frames.length) controller.enqueue(encoder.encode(frames[index++]));
+              else controller.close();
+            },
+          },
+          { highWaterMark: 0 },
+        ),
+        { status: 200, headers: { 'content-type': 'text/event-stream' } },
+      );
+    try {
+      const res = await h.handler(new Request('http://localhost/v1/chat/completions', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', ...bearer(PASSWORD) },
+        body: JSON.stringify({ model: 'openrouter/free', stream: true, messages: [{ role: 'user', content: 'ping' }] }),
+      }), { remoteAddress: '127.0.0.1', waitUntil: () => {} });
+      assert.equal(res.status, 200);
+      const reader = res.body.getReader();
+      const decoder = new TextDecoder();
+      const reads = [];
+      for (;;) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        reads.push(decoder.decode(value));
+      }
+      return reads.map((r) => (r.match(/^data: /gm) ?? []).length);
+    } finally {
+      globalThis.fetch = originalFetch;
     }
-    return reads.map((r) => (r.match(/^data: /gm) ?? []).length);
   };
   const secretProbe = await runProbe(primary.slice(0, 8), primary[8]);
   const nonSecretProbe = await runProbe('zzzzzzzz', 'q');
+  assert.equal(secretProbe.reduce((a, b) => a + b, 0), 4);
   assert.deepEqual(secretProbe, nonSecretProbe);
 });
