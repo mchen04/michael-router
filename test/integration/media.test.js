@@ -226,3 +226,27 @@ test('media and Gemini image headers redact secrets and sanitize or bound droppe
   assert.equal(longTypeRes.status, 200);
   assert.equal(longTypeRes.headers.get('content-type'), 'application/octet-stream');
 });
+
+test('base64, hex, and hyphen-free API keys are scrubbed from interactions and Gemini image payloads', async () => {
+  const cleanGeminiKey = `${'AIza'}FAKE0123456789abcdefghijklmNOPQRSTU`;
+  const hexForward = '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef';
+  const bigPng = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const h = await harness({ GEMINI_API_KEY: cleanGeminiKey, ROUTER_FORWARD_SECRET: hexForward });
+
+  for (const payload of [cleanGeminiKey, `${cleanGeminiKey}A${bigPng}`, `${hexForward}${bigPng}`]) {
+    answer = (req, res) => reply(res, 200, interaction({ type: 'image', mime_type: 'image/png', data: payload }));
+    const inter = await post(h, '/v1/interactions', { model: 'gemini-nano-banana-3', input: 'hi' });
+    assert.equal(inter.status, 200);
+    assert.ok(!inter.text.includes(cleanGeminiKey), 'interactions leaked hyphen-free GEMINI_API_KEY');
+    assert.ok(!inter.text.includes(hexForward), 'interactions leaked hex ROUTER_FORWARD_SECRET');
+
+    const img = await images(h, {});
+    assert.ok(!img.text.includes(cleanGeminiKey), 'Gemini images leaked hyphen-free GEMINI_API_KEY');
+    assert.ok(!img.text.includes(hexForward), 'Gemini images leaked hex ROUTER_FORWARD_SECRET');
+  }
+
+  answer = (req, res) => reply(res, 200, interaction({ type: 'image', mime_type: 'image/png', data: bigPng }));
+  const clean = await images(h, {});
+  assert.equal(clean.status, 200);
+  assert.equal(clean.json.data[0].b64_json, bigPng);
+});

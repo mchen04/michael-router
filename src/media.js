@@ -16,7 +16,7 @@ import {
   upstreamError,
 } from './proxy.js';
 import { bodyError, gemini } from './providers/passthrough.js';
-import { scrubParsed } from './redact.js';
+import { scrubMediaData, scrubParsed } from './redact.js';
 import { retryableBilling, routeMediaModel } from './routing.js';
 import { mediaBlocks, normalizeImageUsage, normalizeInteractionUsage, recordUsage } from './usage.js';
 
@@ -54,22 +54,27 @@ function formatDroppedParams(names, redact) {
   return out.join(', ');
 }
 
+const MEDIA_BLOCK_TYPES = new Set(['image', 'audio', 'video']);
+
 const authHeaders = (key) => ({ 'x-goog-api-key': key });
-const contentOf = (body) => (Array.isArray(body.steps) ? body.steps : []).flatMap((step) => (Array.isArray(step?.content) ? step.content : []));
 
 function scrubMedia(body, values) {
-  const held = [];
-  const blank = (block) => {
-    if (!isObject(block) || typeof block.data !== 'string' || !BASE64.test(block.data)) return block;
-    held.push(block.data);
-    return { ...block, data: '' };
+  const scrubBlock = (block) => {
+    if (!isObject(block) || !MEDIA_BLOCK_TYPES.has(block.type) || typeof block.data !== 'string') {
+      return scrubParsed(block, values).safe;
+    }
+    const { data, ...rest } = block;
+    return { .../** @type {Record<string, unknown>} */ (scrubParsed(rest, values).safe), data: scrubMediaData(data, values) };
   };
-  const steps = Array.isArray(body.steps)
-    ? body.steps.map((step) => (Array.isArray(step?.content) ? { ...step, content: step.content.map(blank) } : step))
-    : body.steps;
-  const { safe } = scrubParsed({ ...body, steps }, values);
-  for (const block of contentOf(safe)) if (isObject(block) && block.data === '') block.data = held.shift();
-  return safe;
+  if (!Array.isArray(body.steps)) return scrubParsed(body, values).safe;
+  const { steps, ...rest } = body;
+  const safeRest = /** @type {Record<string, unknown>} */ (scrubParsed(rest, values).safe);
+  const safeSteps = steps.map((step) => {
+    if (!isObject(step) || !Array.isArray(step.content)) return scrubParsed(step, values).safe;
+    const { content, ...stepRest } = step;
+    return { .../** @type {Record<string, unknown>} */ (scrubParsed(stepRest, values).safe), content: content.map(scrubBlock) };
+  });
+  return { ...safeRest, steps: safeSteps };
 }
 
 async function createInteraction(ctx, target, payload) {
@@ -162,7 +167,7 @@ export async function geminiImages(ctx, target, json) {
   const { error, body } = await createInteraction(ctx, target, up.payload);
   if (error) return error;
   const { provider, model } = target;
-  const images = mediaBlocks(body, 'image').filter((block) => typeof block.data === 'string' && BASE64.test(block.data));
+  const images = mediaBlocks(body, 'image').filter((block) => typeof block.data === 'string' && block.data.length > 0 && block.data.length % 4 === 0 && BASE64.test(block.data));
   const interactionUsage = normalizeInteractionUsage(body);
   if (images.length === 0) {
     recordUsage(ctx, { provider, model, error: true, billable: true, usage: interactionUsage, usageFinal: interactionUsage !== null });
@@ -182,7 +187,7 @@ export async function geminiImages(ctx, target, json) {
   return jsonResponse(200, {
     created: Math.floor(ctx.now() / 1000),
     output_format: images[0].mime_type === 'image/png' ? 'png' : images[0].mime_type === 'image/webp' ? 'webp' : 'jpeg',
-    data: images.map((block) => ({ b64_json: block.data })),
+    data: images.map((block) => ({ b64_json: scrubMediaData(block.data, ctx.redactor.values) })),
     ...(usage ? { usage } : {}),
   }, target.headers);
 }

@@ -182,6 +182,24 @@ export function scrubReply(text, body, values) {
   return changed ? JSON.stringify(safe) : text;
 }
 
+const BASE64_BLOB = /^[A-Za-z0-9+/]+={0,2}$/;
+const BASE64_SECRET_CHARS = /^[A-Za-z0-9+/=]+$/;
+const MIN_MEDIA_SECRET_LENGTH = 8;
+
+/**
+ * Scrub configured secrets from a base64 media/image payload without corrupting genuine binary
+ * blobs with short accidental matches: valid multi-byte base64 blobs (>= 64 chars, multiple of 4)
+ * are scanned for configured base64-alphabet secrets of length >= 8; all other strings run full
+ * configured-value redaction.
+ * @param {string} text @param {string[]} values
+ */
+export function scrubMediaData(text, values) {
+  const isPlausibleBlob = text.length >= 64 && text.length % 4 === 0 && BASE64_BLOB.test(text);
+  if (!isPlausibleBlob) return removeValues(text, values);
+  const candidates = values.filter((v) => v.length >= MIN_MEDIA_SECRET_LENGTH && BASE64_SECRET_CHARS.test(v));
+  return candidates.length ? removeValues(text, candidates) : text;
+}
+
 const DELTA = /^\/choices\/\d+\/delta\/(?:.*\/)?([^/]+)$/;
 /** Delta fields sent whole; a client joins the pieces of every other one. */
 const WHOLE_FIELDS = new Set(['role', 'type', 'id', 'name', 'thought_signature']);
