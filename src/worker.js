@@ -1,5 +1,3 @@
-import { Buffer } from 'node:buffer';
-import { createHmac, randomBytes } from 'node:crypto';
 import { createHandler, isProtected } from './handler.js';
 
 const SECURITY_HEADERS = [
@@ -10,36 +8,41 @@ const SECURITY_HEADERS = [
   ['x-robots-tag', 'noindex'],
 ];
 
-let envDigestKey = null;
-let cachedKey = '';
+/** @type {Record<string, string> | null} */
+let cachedVars = null;
+let cachedCount = 0;
 let cachedHandle = null;
 
-function stringEnv(env) {
-  const out = {};
-  if (!env || typeof env !== 'object') return out;
-  for (const [k, v] of Object.entries(env)) {
-    if (typeof v === 'string') out[k] = v;
+function sameStringEnv(env, snapshot, count) {
+  if (!env || typeof env !== 'object') return count === 0;
+  let seen = 0;
+  for (const k in env) {
+    if (!Object.hasOwn(env, k)) continue;
+    const v = env[k];
+    if (typeof v !== 'string') continue;
+    if (!Object.hasOwn(snapshot, k) || snapshot[k] !== v) return false;
+    seen++;
   }
-  return out;
-}
-
-function envKey(vars) {
-  envDigestKey ??= randomBytes(32);
-  const mac = createHmac('sha256', envDigestKey);
-  for (const k of Object.keys(vars).sort()) {
-    const v = vars[k];
-    mac.update(`${Buffer.byteLength(k)}:${k}=${Buffer.byteLength(v)}:${v}\0`);
-  }
-  return mac.digest('base64');
+  return seen === count;
 }
 
 function getHandler(env) {
-  const vars = stringEnv(env);
-  const key = envKey(vars);
-  if (!cachedHandle || key !== cachedKey) {
-    cachedHandle = createHandler({ env: vars, storeDriver: 'neon-http', cacheVerifiedPrecheckMs: 15_000 });
-    cachedKey = key;
+  if (cachedHandle && sameStringEnv(env, cachedVars, cachedCount)) return cachedHandle;
+  const vars = Object.create(null);
+  let count = 0;
+  if (env && typeof env === 'object') {
+    for (const k in env) {
+      if (!Object.hasOwn(env, k)) continue;
+      const v = env[k];
+      if (typeof v === 'string') {
+        vars[k] = v;
+        count++;
+      }
+    }
   }
+  cachedHandle = createHandler({ env: vars, storeDriver: 'neon-http', cacheVerifiedPrecheckMs: 15_000 });
+  cachedVars = vars;
+  cachedCount = count;
   return cachedHandle;
 }
 
