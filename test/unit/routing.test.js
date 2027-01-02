@@ -60,3 +60,26 @@ test('only an Anthropic HTTP 400 invalid request reporting a too-low credit bala
   assert.equal(classifyFallback(claude(`  ${lowCredit}\n`)), 'quota_exhausted');
   assert.equal(classifyFallback(claude('messages: field required')), null);
 });
+
+test('OpenRouter rejects chained modifiers, presets, router aliases, multi-slash, and empty segments ending in :free', () => {
+  for (const model of [
+    'vendor/model:online:free',
+    'vendor/model:nitro:free',
+    'vendor/model:floor:free',
+    'vendor/model:exacto:free',
+    'vendor/model@preset/paid:free',
+    'vendor/model@preset:free',
+    'openrouter/auto:free',
+    'OpenRouter/auto:free',
+    'vendor/a/b:free',
+    'vendor/:free',
+    'vendor/model::free',
+    'vendor/.hidden:free',
+  ]) {
+    assert.throws(
+      () => routeModel(model),
+      (e) => e instanceof GatewayError && e.status === 400 && e.code === 'model_not_allowed',
+      model,
+    );
+  }
+});

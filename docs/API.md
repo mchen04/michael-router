@@ -85,7 +85,7 @@ configured: true, source: "store", updated_at}`.
 | starts with `gpt-` or matches `^o\d` | `openai` | `gpt-6.1-sol`, `gpt-6-luna` |
 | anything else | 400 `model_not_routable` | `unknown-model` |
 
-OpenRouter requires `:free` at the end, or exactly `openrouter/free`; other names return 400 `model_not_allowed`.
+OpenRouter accepts only `openrouter/free` or a single-slug `vendor/model:free` name without modifiers (`:online`, `:nitro`, etc.) or `@preset` suffixes; other names return 400 `model_not_allowed`.
 The included models are `kimi-k3.1-pro` (Kimi K3.1 Pro) and `deepseek-v4.1-flash` (DeepSeek V4.1 Flash).
 Except for the included and OpenRouter allowlists, model names are not checked against the price list: any name a provider accepts works. `/v1/models`
 lists the models the gateway has metadata and prices for.
@@ -240,10 +240,10 @@ with it, send an OpenAI Responses body to `POST /v1/responses`, which does not s
 Included models receive no default effort field. Streaming usage is requested and unrequested usage-only
 chunks are removed as for OpenAI. See the operator guide for environment configuration.
 
-OpenRouter accepts only `:free` names and `openrouter/free`.
-It rejects `models`, `route`, `preset` and `plugins` with 400 `model_not_allowed`.
+OpenRouter accepts only `openrouter/free` or plain `vendor/model:free` names (no chained modifiers or `@preset` suffixes).
+It rejects routing/search/server-tool/media overrides (`models`, `route`, `preset`/`presets`, `plugins`, `web_search_options`, `web_search`, `x_search`, `search_parameters`, `image_config`, `audio`, `output_modalities`, `server_tool_config`, `built_in_tools`, `server_tools`, `max_tool_calls`, `stop_server_tools_when`, `max_price`, `extra_body`, `input`), allows only `text` `modalities`, allows only client function tools/choices without `:` in tool names (`auto`/`none`/`required` for string `tool_choice`), and allows only `text` and non-PDF `image_url` message content parts; violations return 400 `model_not_allowed`.
 It sets `models: [model]` and `provider.allow_fallbacks: false`.
-It overrides `provider.max_price` with zero for `prompt`, `completion`, `request` and `image`.
+It overrides `provider.max_price` with zero for `prompt`, `completion`, `request`, `image` and `audio`.
 Other provider preferences remain intact.
 These fields follow [OpenRouter provider selection](https://openrouter.ai/docs/guides/routing/provider-selection#max-price), checked on 2026-10-29.
 

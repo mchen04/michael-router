@@ -53,6 +53,6 @@ test('known non-reasoning OpenAI metadata suppresses only the default', () => {
 test('OpenRouter retains its existing guarded body without adding effort', () => {
   for (const effort of [undefined, 'low']) {
     const body = { model: 'openrouter/free', messages, ...(effort === undefined ? {} : { reasoning_effort: effort }) };
-    assert.deepEqual(sent(openrouter, body), { ...body, models: [body.model], provider: { allow_fallbacks: false, max_price: { prompt: 0, completion: 0, request: 0, image: 0 } } });
+    assert.deepEqual(sent(openrouter, body), { ...body, models: [body.model], provider: { allow_fallbacks: false, max_price: { prompt: 0, completion: 0, request: 0, image: 0, audio: 0 } } });
   }
 });
