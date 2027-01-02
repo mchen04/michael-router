@@ -66,9 +66,10 @@ for Vercel, and benchmark tooling. There is no web login and no admin UI.
     `application_name=michael-router`. On Vercel the pool is handed to `attachDatabasePool`:
     after each client release it keeps the instance alive for the pool's idle timeout plus about
     100 ms (never past the function's deadline), so pg-pool closes the idle clients itself before
-    the instance suspends. `src/store/postgres.js` also caches `provider_keys` in memory for 15 s
-    (`KEYS_CACHE_TTL_MS`, invalidated on key writes/deletes on that instance) and
-    `provider_cooldowns` for 10 s (`COOLDOWN_CACHE_TTL_MS`, invalidated on cooldown writes).
+    the instance suspends. `src/store/postgres.js` caches `provider_cooldowns` in memory for 10 s
+    (`COOLDOWN_CACHE_TTL_MS`, invalidated on cooldown writes and backward clock steps), while
+    `authPrecheck` always reads `provider_keys` directly in the same statement so `/control/*` is
+    always fresh and the Worker's 15 s `verifiedKeysCache` never compounds.
   - Statements: parameterized, every table written `michael_router.<table>` (no dependence on
     `search_path`), one autocommitted statement per method (events: insert, then trim). No `SET`,
     interactive transactions or session advisory locks, so they work through PgBouncer in
@@ -270,8 +271,7 @@ Order on every protected request that presents a credential (no credential → 4
 
 1. **Precheck** (`authPrecheck`, one statement and round trip): take an inflight slot (the count
    restarts at 1 when its end time has passed; the end becomes now + 60 s) and return the active
-   block end, wait end and failure count, the new inflight count, and every provider key record
-   (or reuse the store's 15 s in-memory `provider_keys` cache via `authPrecheckNoKeys`).
+   block end, wait end and failure count, the new inflight count, and every provider key record.
    - blocked → 429 `source_blocked`, `Retry-After` = remaining seconds.
    - waiting → 429 `auth_backoff`, `Retry-After` = remaining seconds, rounded up.
    - failures ≥ `AUTH_MAX_FAILURES` → 429 `source_blocked`, `Retry-After` = `AUTH_WINDOW_SECONDS`.

@@ -155,9 +155,14 @@ export function createHandler(options = {}) {
   const roles = new Map();
   const ROLE_CACHE_SIZE = 16;
   const cacheVerifiedPrecheckMs = options.cacheVerifiedPrecheckMs ?? 0;
+  const useMonotonicClock = options.now === undefined;
+  /** @type {{keys: Record<string, string>, cachedAt: number, expiresAt: number, cachedMono: number} | null} */
   let verifiedKeysCache = null;
+  /** @type {Map<string, {cachedAt: number, expiresAt: number, cachedMono: number}>} */
   const cleanSources = new Map();
   const CLEAN_SOURCE_CACHE_SIZE = 64;
+  let lastNowMs = -Infinity;
+  let cacheEpoch = 0;
   const keyResolver = createKeyResolver(config);
   const verifyProviderKey = options.verifyProviderKey ?? defaultVerifyProviderKey;
   const upstreamTimeoutMs = options.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
@@ -265,6 +270,24 @@ export function createHandler(options = {}) {
     ctx.source = resolveSource(ctx.request, config, platform.remoteAddress);
     const limiter = createLimiter({ store: ctx.store, limits: config.limiter, now });
     const currentMs = now();
+    const monoNow = useMonotonicClock ? performance.now() : 0;
+    if (currentMs < lastNowMs) {
+      verifiedKeysCache = null;
+      cleanSources.clear();
+      cacheEpoch++;
+    }
+    lastNowMs = currentMs;
+    const isEntryFresh = (/** @type {{cachedAt: number, expiresAt: number, cachedMono: number}} */ entry) =>
+      currentMs >= entry.cachedAt &&
+      currentMs < entry.expiresAt &&
+      (!useMonotonicClock || (monoNow >= entry.cachedMono && monoNow - entry.cachedMono < cacheVerifiedPrecheckMs));
+    if (verifiedKeysCache !== null && !isEntryFresh(verifiedKeysCache)) verifiedKeysCache = null;
+    let cleanEntry = cleanSources.get(ctx.source.id);
+    if (cleanEntry !== undefined && !isEntryFresh(cleanEntry)) {
+      cleanSources.delete(ctx.source.id);
+      cleanEntry = undefined;
+    }
+    const startEpoch = cacheEpoch;
     const cachedUser = Boolean(authenticator?.isCached?.(presented));
     const cachedAdmin = !cachedUser && Boolean(adminAuthenticator?.isCached?.(presented));
     const canBypassPrecheck =
@@ -272,8 +295,7 @@ export function createHandler(options = {}) {
       !adminRequired &&
       (cachedUser || cachedAdmin) &&
       verifiedKeysCache !== null &&
-      currentMs < verifiedKeysCache.expiresAt &&
-      (cleanSources.get(ctx.source.id) ?? 0) > currentMs;
+      cleanEntry !== undefined;
 
     let pre;
     let ok = false;
@@ -336,9 +358,20 @@ export function createHandler(options = {}) {
       }
       ctx.waitUntil(limiter.release(ctx.source.id));
       if (cacheVerifiedPrecheckMs > 0) {
-        const expiresAt = now() + cacheVerifiedPrecheckMs;
-        verifiedKeysCache = { keys: pre.keys, expiresAt };
-        cleanSources.set(ctx.source.id, expiresAt);
+        const cachedAt = now();
+        const cachedMono = useMonotonicClock ? performance.now() : 0;
+        if (cachedAt < lastNowMs) {
+          verifiedKeysCache = null;
+          cleanSources.clear();
+          cacheEpoch++;
+        }
+        lastNowMs = cachedAt;
+        const expiresAt = cachedAt + cacheVerifiedPrecheckMs;
+        if (startEpoch === cacheEpoch) {
+          verifiedKeysCache = { keys: pre.keys, cachedAt, expiresAt, cachedMono };
+        }
+        cleanSources.delete(ctx.source.id);
+        cleanSources.set(ctx.source.id, { cachedAt, expiresAt, cachedMono });
         if (cleanSources.size > CLEAN_SOURCE_CACHE_SIZE) cleanSources.delete(/** @type {string} */ (cleanSources.keys().next().value));
       }
     }
@@ -370,6 +403,7 @@ export function createHandler(options = {}) {
     const result = await match.route.handler(ctx);
     if (match.route.path === '/control/keys/:provider' && (ctx.method === 'PUT' || ctx.method === 'DELETE') && result.status < 300) {
       verifiedKeysCache = null;
+      cacheEpoch++;
     }
     return result;
   }
