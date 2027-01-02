@@ -188,10 +188,6 @@ GROUP BY e.provider, e.model, e.metric
 ORDER BY e.provider COLLATE "C", e.model COLLATE "C", e.metric COLLATE "C"
 ON CONFLICT (day, provider, model, metric) DO UPDATE SET value = u.value + excluded.value`,
 
-  readUsage: `SELECT to_char(day, 'YYYY-MM-DD') AS day, provider, model, metric, value
-FROM michael_router.usage_daily WHERE day BETWEEN $1::date AND $2::date
-ORDER BY day, provider COLLATE "C", model COLLATE "C", metric COLLATE "C"`,
-
   readUsageSummary: `SELECT provider, model, metric, sum(value)::bigint AS value
 FROM michael_router.usage_daily WHERE day BETWEEN $1::date AND $2::date
 GROUP BY provider, model, metric
@@ -413,15 +409,10 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
       ]);
     },
 
-    async readUsage(fromDay, toDay) {
-      const { rows } = await query(SQL.readUsage, [checkDay(fromDay), checkDay(toDay)]);
-      // A total beyond 2^53 - 1 converts to an unsafe number, which aggregation skips like any
-      // malformed counter.
-      return rows.map((r) => ({ day: r.day, provider: r.provider, model: r.model, metric: r.metric, value: Number(r.value) }));
-    },
-
     async readUsageSummary(fromDay, toDay) {
       const { rows } = await query(SQL.readUsageSummary, [checkDay(fromDay), checkDay(toDay)]);
+      // A total beyond 2^53 - 1 converts to an unsafe number, which aggregation skips like any
+      // malformed counter.
       return rows.map((r) => ({ provider: r.provider, model: r.model, metric: r.metric, value: Number(r.value) }));
     },
 

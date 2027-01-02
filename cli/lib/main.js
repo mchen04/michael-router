@@ -197,8 +197,8 @@ function topHelp() {
   ].join('\n');
 }
 
-/** @param {string[]} path @param {Command} cmd */
-function commandHelp(path, cmd) {
+/** @param {Command} cmd */
+function commandHelp(cmd) {
   const out = [`Usage: mrouter ${cmd.usage}`, '', cmd.description ?? cmd.summary];
   if (cmd.subcommands) {
     out.push('', 'Subcommands:');
@@ -244,7 +244,7 @@ export async function main(argv, io) {
   try {
     const parsed = parseArgv(argv, COMMANDS);
     if (parsed.help) {
-      io.stdout.write(parsed.path.length ? commandHelp(parsed.path, /** @type {Command} */ (parsed.node)) : topHelp());
+      io.stdout.write(parsed.path.length ? commandHelp(/** @type {Command} */ (parsed.node)) : topHelp());
       return EXIT.OK;
     }
     if (parsed.flags.version) {
@@ -257,7 +257,7 @@ export async function main(argv, io) {
     }
     if (parsed.path[0] === 'help') {
       const cmd = findCommand(parsed.positionals);
-      io.stdout.write(cmd ? commandHelp(parsed.positionals, cmd) : topHelp());
+      io.stdout.write(cmd ? commandHelp(cmd) : topHelp());
       return EXIT.OK;
     }
     const cmd = /** @type {Command} */ (parsed.node);

@@ -128,15 +128,6 @@ function measure() {
     // Prose: running text, not a legend, code or the CLI listing.
     if (own.length >= 30 && !el.closest('code, pre, figcaption, .commands')) minProse = Math.min(minProse, px);
   }
-  /** @param {Element} el the y of el's text baseline, from a zero-size inline-block probe */
-  const baseline = (el) => {
-    const probe = document.createElement('span');
-    probe.style.display = 'inline-block';
-    el.append(probe);
-    const y = probe.getBoundingClientRect().bottom;
-    probe.remove();
-    return y;
-  };
   const smallest = Object.entries(sizes)
     .map(([k, n]) => ({ element: k.slice(0, k.lastIndexOf(' ')), px: parseFloat(k.slice(k.lastIndexOf(' ') + 1)), count: n }))
     .sort((a, b) => a.px - b.px)

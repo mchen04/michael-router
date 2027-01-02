@@ -22,7 +22,9 @@ after(async () => {
 
 /**
  * @typedef {{store: any, authRow: (source: string) => Promise<Record<string, any> | undefined>,
- *   sources: () => Promise<string[]>, eventIdGap: (n: number) => Promise<void>, close: () => Promise<void>}} Backend
+ *   sources: () => Promise<string[]>,
+ *   usageRows: () => Promise<{day: string, provider: string, model: string, metric: string, value: number}[]>,
+ *   eventIdGap: (n: number) => Promise<void>, close: () => Promise<void>}} Backend
  *   eventIdGap: skip event ids the way Postgres does (an insert that rolled back, sequence values
  *   lost in a crash); the memory store has no ids to skip
  */
@@ -36,6 +38,7 @@ const BACKENDS = {
       store,
       authRow: async (source) => rows().find((r) => r.source === source),
       sources: async () => rows().map((r) => r.source).sort(),
+      usageRows: async () => store.dump().usage_daily,
       eventIdGap: async () => {},
       close: async () => {},
     };
@@ -52,6 +55,10 @@ const BACKENDS = {
       store,
       authRow: async (source) => (await rows()).find((r) => r.source === source),
       sources: async () => (await rows()).map((r) => r.source).sort(),
+      usageRows: () =>
+        withClient(url, (c) => c.query("SELECT to_char(day, 'YYYY-MM-DD') AS day, provider, model, metric, value FROM michael_router.usage_daily")).then((r) =>
+          r.rows.map((row) => ({ day: row.day, provider: row.provider, model: row.model, metric: row.metric, value: Number(row.value) })),
+        ),
       eventIdGap: (n) =>
         withClient(url, async (c) => {
           await c.query('BEGIN');
@@ -75,7 +82,7 @@ const CASES = [
       for (const m of STORE_METHODS) assert.equal(typeof store[m], 'function', m);
       assert.deepEqual(await store.ping(), { schemaVersion: LATEST_SCHEMA_VERSION });
       assert.deepEqual(await store.listEvents(200), []);
-      assert.deepEqual(await store.readUsage('2000-01-01', '2100-12-31'), []);
+      assert.deepEqual(await store.readUsageSummary('2000-01-01', '2100-12-31'), []);
       assert.equal(await store.deleteProviderKey('claude'), false);
       await store.authRelease('nobody', T0); // no row: nothing to release
       await store.authPenalty('nobody', T0, { waitUntilMs: null, blockUntilMs: null });
@@ -215,18 +222,16 @@ const CASES = [
   ],
   [
     'usage: entries add up exactly (repeats within one call too), ranges are inclusive, and days before retainFromDay are purged',
-    async ({ store }) => {
+    async ({ store, usageRows }) => {
       const e = (/** @type {string} */ metric, /** @type {number} */ value, model = 'claude-haiku-5-5') => ({ provider: 'claude', model, metric, value });
       const keep = { retainFromDay: '2025-09-17' };
       await store.addUsage('2026-10-20', [e('requests', 1), e('input_tokens', 10)], keep);
       await store.addUsage('2026-10-21', [e('requests', 1), e('requests', 2), e('input_tokens', 5)], keep);
       await store.addUsage('2026-10-21', [e('requests', 4), e('requests', 1, 'claude-opus-5-6')], keep);
       await store.addUsage('2026-10-21', [], keep);
-      const day = (/** @type {string} */ d, /** @type {string} */ metric, /** @type {number} */ value, model = 'claude-haiku-5-5') => ({ day: d, ...e(metric, value, model) });
-      assert.deepEqual(sorted(await store.readUsage('2026-10-21', '2026-10-21')), sorted([day('2026-10-21', 'requests', 7), day('2026-10-21', 'input_tokens', 5), day('2026-10-21', 'requests', 1, 'claude-opus-5-6')]));
-      assert.equal((await store.readUsage('2026-10-20', '2026-10-21')).length, 5);
-      assert.deepEqual(await store.readUsage('2026-10-22', '2026-10-30'), []);
       const total = (/** @type {string} */ metric, /** @type {number} */ value, model = 'claude-haiku-5-5') => ({ provider: 'claude', model, metric, value });
+      assert.deepEqual(sorted(await store.readUsageSummary('2026-10-21', '2026-10-21')), sorted([total('requests', 7), total('input_tokens', 5), total('requests', 1, 'claude-opus-5-6')]));
+      assert.equal((await usageRows()).length, 5);
       assert.deepEqual(
         sorted(await store.readUsageSummary('2026-10-20', '2026-10-21')),
         sorted([total('requests', 8), total('input_tokens', 15), total('requests', 1, 'claude-opus-5-6')]),
@@ -237,16 +242,15 @@ const CASES = [
 
       await store.addUsage('2026-10-22', [e('requests', 1)], { retainFromDay: '2026-10-21' });
       assert.deepEqual(
-        (await store.readUsage('2000-01-01', '2100-12-31')).map((/** @type {any} */ r) => r.day).sort(),
+        (await usageRows()).map((r) => r.day).sort(),
         ['2026-10-21', '2026-10-21', '2026-10-21', '2026-10-22'],
         'the day before retainFromDay was purged',
       );
       for (const bad of [0, -1, 1.5, 2 ** 53, '1', null]) await assert.rejects(store.addUsage('2026-10-22', [e('requests', /** @type {any} */ (bad))], keep), String(bad));
       await assert.rejects(store.addUsage('2026-10-2', [e('requests', 1)], keep));
-      await assert.rejects(store.readUsage('2026-10-22', 'tomorrow'));
       await store.addUsage('2026-10-20', Array.from({ length: 1005 }, (_, i) => e('requests', 1, `m${i}`)), keep);
       for (let i = 0; i < 3; i++) await store.addUsage('2026-10-22', [e('requests', 1)], { retainFromDay: '2026-10-22' });
-      assert.deepEqual(await store.readUsage('2026-10-20', '2026-10-20'), [], 'a purge backlog drains over later calls');
+      assert.deepEqual(await store.readUsageSummary('2026-10-20', '2026-10-20'), [], 'a purge backlog drains over later calls');
     },
   ],
   [
@@ -323,8 +327,8 @@ const CASES = [
       const { keys } = await store.authPrecheck('k', T0);
       assert.deepEqual(keys, Object.fromEntries(hostile.map((h) => [h, `${h} record`])));
       assert.deepEqual(
-        sorted(await store.readUsage('2026-10-21', '2026-10-21')),
-        sorted(hostile.map((h, i) => ({ day: '2026-10-21', provider: h, model: h, metric: 'requests', value: i + 1 }))),
+        sorted(await store.readUsageSummary('2026-10-21', '2026-10-21')),
+        sorted(hostile.map((h, i) => ({ provider: h, model: h, metric: 'requests', value: i + 1 }))),
       );
       assert.deepEqual((await store.listEvents(200)).map((/** @type {string} */ t) => JSON.parse(t).message), [...hostile].reverse());
     },

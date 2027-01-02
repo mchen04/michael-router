@@ -101,7 +101,7 @@ test('20 parallel usage writers with shuffled entries: exact totals, no deadlock
     const settled = await Promise.allSettled(writers);
     const failed = settled.flatMap((s) => (s.status === 'rejected' ? [`${s.reason?.name} ${s.reason?.sqlstate}`] : []));
     assert.deepEqual(failed, [], 'no writer failed (40P01 = deadlock, 40001 = serialization)');
-    const rows = await store.readUsage('2000-01-01', '2100-12-31');
+    const rows = await store.readUsageSummary('2000-01-01', '2100-12-31');
     assert.equal(rows.length, entries.length, 'the old day was purged');
     for (const e of entries) {
       const row = rows.find((r) => r.provider === e.provider && r.model === e.model && r.metric === e.metric);

@@ -4,7 +4,7 @@ import { Buffer } from 'node:buffer';
 import { hkdfSync } from 'node:crypto';
 import { parsePasswordHash } from './auth.js';
 import { databaseUrlSecrets, parseDatabaseUrl } from './store/database-url.js';
-import { VERSION, shortCommit } from './version.js';
+import { shortCommit } from './version.js';
 
 /** Internal provider IDs and their display labels. */
 export const PROVIDERS = Object.freeze({
@@ -109,17 +109,14 @@ export function loadConfig(env = {}) {
 
   const adminHashRaw = read(env, 'ROUTER_ADMIN_PASSWORD_HASH')?.replace(/\r?\n$/, '');
   const adminRaw = read(env, 'ROUTER_ADMIN_PASSWORD')?.replace(/\r?\n$/, '');
-  const adminProblems = [];
   let adminPasswordHash = null;
   let adminPassword = null;
   if (adminHashRaw !== undefined && adminRaw !== undefined) {
-    adminProblems.push('ROUTER_ADMIN_PASSWORD_HASH', 'ROUTER_ADMIN_PASSWORD');
+    // Both set: leave admin unconfigured so neither credential is accepted.
   } else if (adminRaw !== undefined) {
     if (adminRaw.length >= MIN_PASSWORD_LENGTH) adminPassword = adminRaw;
-    else adminProblems.push('ROUTER_ADMIN_PASSWORD');
   } else {
     adminPasswordHash = parsePasswordHash(adminHashRaw);
-    if (!adminPasswordHash) adminProblems.push(adminHashRaw === undefined ? 'ROUTER_ADMIN_PASSWORD_HASH/ROUTER_ADMIN_PASSWORD' : 'ROUTER_ADMIN_PASSWORD_HASH');
   }
 
   const secretRaw = read(env, 'ROUTER_SECRET');
@@ -190,7 +187,6 @@ export function loadConfig(env = {}) {
     production,
     problems,
     passwordConflict,
-    adminProblems,
     adminPasswordHash,
     adminPassword,
     passwordHash,
@@ -203,7 +199,6 @@ export function loadConfig(env = {}) {
     forwardSecret,
     trustProxyHeaders: Boolean(read(env, 'VERCEL')) || trust === '1' || trust === 'true',
     region: read(env, 'VERCEL_REGION') ?? null,
-    version: VERSION,
     commit: shortCommit(read(env, 'VERCEL_GIT_COMMIT_SHA')),
     secrets,
   });

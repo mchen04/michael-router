@@ -6,7 +6,7 @@ import { CONNECT_TIMEOUT_MS, STORE_METHODS, STORE_TIMEOUT_MS, StoreError } from 
 import { createMemoryStore } from './memory.js';
 import { createPostgresStore } from './postgres.js';
 
-export { CONNECT_TIMEOUT_MS, STORE_METHODS, STORE_TIMEOUT_MS, StoreError };
+export { STORE_METHODS, StoreError };
 
 /** @typedef {import('./contract.js').Store} Store */
 
