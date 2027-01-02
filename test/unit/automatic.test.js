@@ -319,6 +319,28 @@ test('a pre-commit stream failure selects the next provider and reports its mode
   await h.settle();
 });
 
+test('a pre-commit keep-alive comment in an earlier chunk still allows automatic fallback and logs the request', async (t) => {
+  const { h, calls } = await setup(t, (call) => {
+    if (call.provider === 'claude') return error(503);
+    if (call.provider === 'openai') {
+      let reads = 0;
+      return new Response(new ReadableStream({ pull(controller) {
+        if (reads++ === 0) controller.enqueue(encoder.encode(': OPENROUTER PROCESSING\n\n'));
+        else controller.error(new Error('broken after keep-alive'));
+      } }, { highWaterMark: 0 }), { headers: { 'content-type': 'text/event-stream' } });
+    }
+    return sse([chunk({ content: 'from kimi ' }), chunk({}, 'stop'), '[DONE]']);
+  });
+  const r = await post(h, { stream: true });
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('x-router-provider'), 'morph');
+  assert.equal(r.headers.get('x-router-fallback'), 'claude:unavailable,openai:unavailable');
+  assert.ok(r.text.includes('from kimi'));
+  assert.deepEqual(calls.map((call) => call.provider), ['claude', 'openai', 'morph']);
+  await h.settle();
+  assert.equal(h.logs.length, 1);
+});
+
 for (const tools of [false, true]) {
   test(`committed ${tools ? 'tool call' : 'content'} failure terminates without replaying any step`, async (t) => {
     const delta = tools ? { tool_calls: [{ index: 0, id: 'call_1', type: 'function', function: { name: 'lookup', arguments: '{}' } }] } : { content: 'first' };

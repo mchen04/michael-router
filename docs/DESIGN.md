@@ -341,10 +341,10 @@ Responses:
   body parsed to read `usage` and scrub configured secrets (§8). A 200 body that has `error` and no `choices` (OpenRouter
   does this) is an error, not a success: mapped per the table below using `error.code` when it
   is an HTTP status, else 502.
-- Success, streaming: `text/event-stream`, status 200, events relayed as they arrive, except while
-  their text ends in a possible start of a configured secret (§8) (SSE
-  comment lines such as `: OPENROUTER PROCESSING` are relayed unchanged); the tap reads `usage`
-  and any in-stream error.
+- Success, streaming: `text/event-stream`, status 200, events relayed as they arrive once each
+  trailing printable-ASCII token reaches a secret-independent boundary (§8) (SSE comment lines such
+  as `: OPENROUTER PROCESSING` are relayed unchanged, buffered until commitment on `automatic`);
+  the tap reads `usage` and any in-stream error.
 - Added headers: `x-router-provider`, `x-router-request-id`, `server-timing`
   (`auth`, `store`, `upstream` = time to upstream response headers, `gw` = gateway total before
   first byte), `x-router-error-source: gateway|upstream` on errors,
@@ -511,14 +511,17 @@ as zero.
   patterns (`sk-ant-…`, `sk-or-…`, `AIza…`, `Bearer …`, long base64/hex tokens). Successful replies
   keep key-shaped text, because links, ids and `encrypted_content` have that shape (`SECURITY.md` §5).
 - `createStreamScrubber` finds a configured value split across stream events. It joins the pieces
-  of each delta field per choice and tool call, and holds an event back while the joined text ends
-  in a possible start of a value. Whole events wait, not parts of their text, so an event with
-  nothing to replace is sent with the bytes it came with. A held event does not count as output yet,
-  so automatic selection may still move to another provider.
-  When a choice moves on from any field except tool arguments, which are JSON and end in `}`, a
-  possible start is sent unless it shows more than a quarter of a value, so a sentence ending in "s"
-  or "post" does not hold back the tool call after it. If the field resumes and completes the value,
-  the rest of the value is replaced.
+  of each delta field per choice and tool call, and holds an event back only until a delimiter
+  (whitespace, control character or non-ASCII), the fixed 1024-character sliding window, a non-empty
+  choice `finish_reason`, or stream end — independent of configured secret values, so chunking and
+  timing reveal nothing about secret prefixes. Whole events wait, not parts of their text, so an
+  event with nothing to replace is sent with the bytes it came with. Once an upstream emits a data
+  event, automatic selection has committed to that provider even while the scrubber holds a trailing
+  token, and flushes it before any subsequent stream error.
+  When a choice moves on to another joined field (other than tool arguments), a short trailing token
+  (up to 16 characters, with any complete configured value already redacted) is released so a
+  thought ending in a word does not hold back the text or tool call after it. If the field resumes
+  and completes a configured value, the rest of the value is replaced.
 - `src/log.js` emits one JSON line per request with allowlisted fields only:
   `request_id, route, method, status, provider, model, duration_ms, upstream_ms, store_ms,
   error_code, cold`. Unknown fields are dropped. Unexpected exceptions log `request_id` and the

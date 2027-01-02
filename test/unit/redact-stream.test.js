@@ -48,30 +48,31 @@ test('events without a configured value are sent at once with the bytes they cam
   assert.equal(s.end(), '');
 });
 
-test('text that could begin a key waits for the next piece only; a keep-alive comment does not wait', () => {
+test('an incomplete trailing token waits for the next delimiter; a keep-alive comment does not wait', () => {
   const s = scrubber();
-  assert.equal(s.push(text('the detail')), text('the detail'));
-  assert.equal(s.push(text('s')), '', '"s" may begin sk-ant-…');
+  assert.equal(s.push(text('the ')), text('the '));
+  assert.equal(s.push(text('detail')), '', 'incomplete token waits regardless of secret values');
+  assert.equal(s.push(text('s')), '', 'still inside the same non-whitespace token');
   assert.equal(s.push(': OPENROUTER PROCESSING\n\n'), ': OPENROUTER PROCESSING\n\n');
-  assert.equal(s.push(text(' are here.')), text('s') + text(' are here.'));
+  assert.equal(s.push(text(' are ')), text('detail') + text('s') + text(' are '));
 });
 
 test('a sentence that ends like the start of a key or database URL does not hold back the tool call after it', () => {
   for (const [sentence, rest] of [['checking the details', KEY.slice(1)], ['writing the post', DATABASE_URL.slice(4)]]) {
     const s = scrubber();
     assert.equal(s.push(text(sentence)), '');
-    assert.equal(s.push(toolArgs(0, '{"q":')), text(sentence) + toolArgs(0, '{"q":'));
+    assert.equal(s.push(toolArgs(0, '{"q": ')), text(sentence) + toolArgs(0, '{"q": '));
     assert.equal(joinedText(s.push(text(`${rest} done`)) + s.end()), '[redacted] done', 'what was sent still counts as the start of the value');
   }
 });
 
-test('a Gemini thought signature that ends like the start of a key does not hold back the tool call after it', () => {
-  /** @param {number} index @param {string} thought_signature */
-  const signedCall = (index, thought_signature) =>
-    event({ tool_calls: [{ index, id: `call_${index}`, type: 'function', function: { name: 'save_link', arguments: '{"q":1}' }, extra_content: { google: { thought_signature } } }] });
+test('a Gemini thought signature is sent whole and never holds back tool calls', () => {
+  /** @param {number} index @param {string} thought_signature @param {string} [args] */
+  const signedCall = (index, thought_signature, args = '{"q":1} ') =>
+    event({ tool_calls: [{ index, id: `call_${index}`, type: 'function', function: { name: 'save_link', arguments: args }, extra_content: { google: { thought_signature } } }] });
   const s = scrubber();
-  assert.equal(s.push(signedCall(0, 'CpQBAdHtim9s')), '');
-  assert.equal(s.push(signedCall(1, 'CpQBAdHtim9x')), signedCall(0, 'CpQBAdHtim9s') + signedCall(1, 'CpQBAdHtim9x'));
+  assert.equal(s.push(signedCall(0, 'CpQBAdHtim9s')), signedCall(0, 'CpQBAdHtim9s'));
+  assert.equal(s.push(signedCall(1, 'CpQBAdHtim9x')), signedCall(1, 'CpQBAdHtim9x'));
 });
 
 test('most of a key is not sent when a tool call comes between its pieces', () => {
@@ -112,4 +113,58 @@ test('a password with quotes is removed from tool arguments, where JSON escapes 
   const s = createStreamScrubber(createRedactor([password]).values);
   const sent = cut('{"password":"pw-\\"SENTINEL\\"\\\\quoted"}', 4).map((piece) => s.push(toolArgs(0, piece))).join('') + s.end();
   assert.equal(deltas(sent).map((d) => d.tool_calls[0].function.arguments).join(''), '{"password":"[redacted]"}');
+});
+
+test('buffering and chunk boundaries never depend on configured secrets (no prefix or field-switch oracle)', () => {
+  const withSecrets = () => createStreamScrubber(createRedactor([KEY, PASSWORD, DATABASE_URL, DATABASE_PASS]).values);
+  const unrelated = () => createStreamScrubber(createRedactor(['zzzz-UNRELATED-secret-9999']).values);
+  const sequences = [
+    [text(KEY.slice(0, 1)), text('x'), text(' !')],
+    [text(KEY.slice(0, 8)), text(KEY[8]), text(' !')],
+    [text(KEY.slice(0, -1)), text('!'), text(' done')],
+    [text(PASSWORD.slice(0, 6)), text(PASSWORD[6]), text(' !')],
+    [text(DATABASE_URL.slice(0, 10)), text(DATABASE_URL[10]), text(' !')],
+    // Field switch at various lengths must not distinguish secret prefixes from ordinary tokens.
+    [text(`check ${KEY.slice(0, 8)}`), toolArgs(0, '{"q":1}'), text(' next ')],
+    [text(`check ${KEY.slice(0, 15)}`), toolArgs(0, '{"q":1}'), text(' next ')],
+    [text(`check ${KEY.slice(0, -1)}`), toolArgs(0, '{"q":1}'), text(' next ')],
+  ];
+  for (const seq of sequences) {
+    const a = withSecrets();
+    const b = unrelated();
+    for (const ev of seq) {
+      assert.equal(a.push(ev), b.push(ev), `chunk boundary differed on ${ev}`);
+    }
+    assert.equal(a.end(), b.end());
+  }
+});
+
+test('short secrets are still redacted on field switch, empty deltas, empty finish_reason, and 512-char JSON-escaped keys', () => {
+  const shortKey = 'k1234567';
+  const s1 = createStreamScrubber(createRedactor([shortKey]).values);
+  const switchOut = s1.push(event({ reasoning_content: `val ${shortKey}` })) + s1.push(text('ok ')) + s1.end();
+  assert.ok(!switchOut.includes(shortKey), 'complete short secret must redact on field switch');
+
+  const s2 = createStreamScrubber(createRedactor([KEY, shortKey]).values);
+  assert.equal(s2.push(text(KEY.slice(0, 10))), '');
+  assert.equal(s2.push(text('')), '', 'empty same-field delta must not release held prefix');
+  assert.equal(s2.push(event({})), '', 'empty delta must not release held prefix');
+  const afterEmpty = s2.push(text(`${KEY.slice(10)} `)) + s2.end();
+  assert.equal(joinedText(afterEmpty), '[redacted] ');
+
+  const emptyFinish = (content) => `data: ${JSON.stringify({ id: 'chatcmpl-1', choices: [{ index: 0, delta: { content }, finish_reason: '' }] })}\n\n`;
+  const s3 = scrubber();
+  const splitEmptyFinish = s3.push(emptyFinish(KEY.slice(0, 15))) + s3.push(emptyFinish(`${KEY.slice(15)} `)) + s3.end();
+  assert.equal(joinedText(splitEmptyFinish), '[redacted] ', 'empty finish_reason must not disable cross-chunk redaction');
+
+  const quoted512 = `"${'a'.repeat(509)}"!`;
+  const s4 = createStreamScrubber(createRedactor([quoted512]).values);
+  const escaped = JSON.stringify(quoted512).slice(1, -1);
+  const sent512 = s4.push(toolArgs(0, `{"k":"${escaped.slice(0, 513)}`)) + s4.push(toolArgs(0, `${escaped.slice(513)}"}`)) + s4.end();
+  assert.equal(deltas(sent512).map((d) => d.tool_calls[0].function.arguments).join(''), '{"k":"[redacted]"}');
+
+  // Reasoning ending on a normal 14-char word does not stall subsequent content streaming.
+  const s5 = scrubber();
+  assert.equal(s5.push(event({ reasoning_content: 'Checked documentation.' })), '');
+  assert.ok(s5.push(text('Here ')).includes('Here '), 'content streams after field switch');
 });
