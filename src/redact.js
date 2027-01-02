@@ -344,10 +344,10 @@ const MIN_MEDIA_SECRET_LENGTH = 8;
  * blobs with short accidental matches: valid multi-byte base64 blobs (>= 64 chars, multiple of 4)
  * are scanned for configured base64-alphabet secrets of length >= 8; all other strings run full
  * configured-value redaction.
- * @param {string} text @param {string[]} values
+ * @param {string} text @param {string[]} values @param {boolean} [validBase64] caller already verified strict base64
  */
-export function scrubMediaData(text, values) {
-  const isPlausibleBlob = text.length >= 64 && text.length % 4 === 0 && BASE64_BLOB.test(text);
+export function scrubMediaData(text, values, validBase64 = false) {
+  const isPlausibleBlob = text.length >= 64 && text.length % 4 === 0 && (validBase64 || BASE64_BLOB.test(text));
   if (!isPlausibleBlob) return removeValues(text, values);
   const candidates = values.filter((v) => v.length >= MIN_MEDIA_SECRET_LENGTH && BASE64_SECRET_CHARS.test(v));
   return candidates.length ? removeValues(text, candidates) : text;
