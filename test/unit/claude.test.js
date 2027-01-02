@@ -482,3 +482,13 @@ test('default effort for Claude 5.x models; an explicit value overrides it', () 
   assert.equal(build({}, 'claude-haiku-5-5').body.output_config.effort, 'medium');
   assert.equal(build({ reasoning_effort: 'high' }, 'claude-haiku-5-5').body.output_config.effort, 'high');
 });
+
+test('non-string reasoning_effort values (including objects with non-callable toString and arrays) reject with 400 invalid_parameter', () => {
+  for (const bad of [{ toString: 1 }, ['high'], 123, true, {}]) {
+    assert.throws(
+      () => build({ reasoning_effort: bad }, 'claude-sonnet-5-5'),
+      (e) => e instanceof GatewayError && e.status === 400 && e.code === 'invalid_parameter',
+      JSON.stringify(bad),
+    );
+  }
+});
