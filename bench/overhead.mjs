@@ -285,8 +285,8 @@ async function main() {
       OPENROUTER_BASE_URL: 'https://127.0.0.1:1',
     });
     procs.push(router);
-    const health = await client.send(`${router.url}/control/health`, { headers: { authorization: `Bearer ${password}` } });
-    if (health.status !== 200) throw new Error(`router health check failed (HTTP ${health.status})`);
+    const ready = await client.send(`${router.url}/v1/models`, { headers: { authorization: `Bearer ${password}` } });
+    if (ready.status !== 200) throw new Error(`router readiness check failed (HTTP ${ready.status})`);
 
     const phases = [
       { phase: 'sequential', workers: 1, n: config.n, mode: 'nonstream' },

@@ -1,28 +1,23 @@
-import { performance } from 'node:perf_hooks';
 import { GatewayError, jsonResponse, readBody } from './http.js';
 import {
   MAX_BODY_BYTES,
   UPSTREAM_TIMEOUT_MS,
   USER_AGENT,
-  failure,
-  httpError,
   isObject,
   parseJson,
   parseUpstreamError,
-  readBoundedBytes,
+  postJsonWithFallback,
   readText,
   requireKey,
-  round1,
   upstreamDeadline,
   upstreamError,
 } from './proxy.js';
-import { bodyError, gemini } from './providers/passthrough.js';
+import { gemini } from './providers/passthrough.js';
 import { scrubMediaData, scrubParsed } from './redact.js';
 import { retryableBilling, routeMediaModel } from './routing.js';
 import { mediaBlocks, normalizeImageUsage, normalizeInteractionUsage, recordUsage } from './usage.js';
 
 export const MAX_MEDIA_RESPONSE_BYTES = 16 * 1024 * 1024;
-const DECODER = new TextDecoder();
 const INTERACTIONS_PATH = '/v1beta/interactions';
 const API_REVISION = '2026-05-20';
 const ERROR_BODY_MAX_BYTES = 64 * 1024;
@@ -102,60 +97,27 @@ function scrubMedia(body, values) {
 
 async function createInteraction(ctx, target, payload) {
   const { provider } = target;
-  const settings = ctx.config.providers[provider];
-  const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
-  const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
-  const started = performance.now();
-  try {
-    for (let attempt = 0; attempt < 2; attempt++) {
-      ctx.keySlot = attempt + 1;
-      const key = attempt === 0 ? ctx.keys[provider].key : settings.fallbackKey;
-      let res;
-      let read = null;
-      try {
-        res = await fetch(settings.baseUrl + INTERACTIONS_PATH, {
-          method: 'POST',
-          headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, 'api-revision': API_REVISION, ...authHeaders(key) },
-          body: payload,
-          signal: deadline.signal,
-          redirect: 'manual',
-        });
-        if (res.status >= 300 && res.status < 400) {
-          await res.body?.cancel().catch(() => {});
-          throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
-        }
-        read = res.ok ? await readBoundedBytes(res, MAX_MEDIA_RESPONSE_BYTES) : null;
-      } catch (err) {
-        return { error: failure(ctx, target, err, deadline, timeoutMs) };
-      } finally {
-        ctx.timings.upstream = performance.now() - started;
-        ctx.log.upstream_ms = round1(ctx.timings.upstream);
-      }
-      if (read?.tooLarge) {
-        recordUsage(ctx, { provider, model: target.model, error: true, billable: true, usage: null, usageFinal: false });
-        throw new GatewayError(
-          502,
-          'response_too_large',
-          `The generated media exceeds the ${MAX_MEDIA_RESPONSE_BYTES / 1024 / 1024} MiB response limit: ask for a smaller size, or for video set response_format.delivery to "uri" and download it from /v1/files/{id}/content.`,
-        );
-      }
-      const text = read ? DECODER.decode(read.bytes) : '';
-      const body = res.ok ? parseJson(text) : undefined;
-      const embedded = bodyError(body);
-      if (!res.ok || (embedded && !Array.isArray(body?.steps))) {
-        const info = parseUpstreamError(res.ok ? text : await readText(res, ERROR_BODY_MAX_BYTES).catch(() => ''));
-        const status = res.ok ? info.httpCode ?? 502 : res.status;
-        if (attempt === 0 && settings.fallbackKey && retryableBilling(status, info, provider) && !deadline.signal.aborted) continue;
-        return { error: httpError(ctx, target, status, info, res.headers.get('retry-after'), res.status) };
-      }
-      if (!isObject(body)) {
-        return { error: upstreamError(ctx, target, { status: 502, code: 'provider_error', message: 'Unreadable response from the Gemini Interactions API.', upstreamStatus: res.status, billable: true }) };
-      }
-      return { body, rawBytes: read.bytes };
-    }
-  } finally {
-    deadline.clear();
+  const out = await postJsonWithFallback(ctx, target, {
+    url: ctx.config.providers[provider].baseUrl + INTERACTIONS_PATH,
+    payload,
+    headers: (key) => ({ 'api-revision': API_REVISION, ...authHeaders(key) }),
+    maxBytes: MAX_MEDIA_RESPONSE_BYTES,
+    acceptBody: (body) => Array.isArray(body?.steps),
+    embeddedRetryAfter: true,
+    onTooLarge: () => {
+      recordUsage(ctx, { provider, model: target.model, error: true, billable: true, usage: null, usageFinal: false });
+      throw new GatewayError(
+        502,
+        'response_too_large',
+        `The generated media exceeds the ${MAX_MEDIA_RESPONSE_BYTES / 1024 / 1024} MiB response limit: ask for a smaller size, or for video set response_format.delivery to "uri" and download it from /v1/files/{id}/content.`,
+      );
+    },
+  });
+  if (out.error) return { error: out.error };
+  if (!isObject(out.body)) {
+    return { error: upstreamError(ctx, target, { status: 502, code: 'provider_error', message: 'Unreadable response from the Gemini Interactions API.', upstreamStatus: out.res.status, billable: true }) };
   }
+  return { body: out.body, rawBytes: out.rawBytes };
 }
 
 export async function interactions(ctx) {

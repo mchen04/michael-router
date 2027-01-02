@@ -37,7 +37,7 @@ const DECODER = new TextDecoder();
 /** @param {unknown} v @returns {v is Record<string, any>} */
 export const isObject = (v) => v !== null && typeof v === 'object' && !Array.isArray(v);
 /** @param {number} ms */
-export const round1 = (ms) => Math.round(ms * 10) / 10;
+const round1 = (ms) => Math.round(ms * 10) / 10;
 /** @param {string} text */
 const truncate = (text) => (text.length > MESSAGE_MAX ? `${text.slice(0, MESSAGE_MAX - 1)}…` : text);
 /** @param {string} text */
@@ -132,6 +132,103 @@ function prepare(ctx, { provider, model, upstreamModel }, json, bytes) {
   }
   const r = p.prepare(json, bytes);
   return { url: baseUrl + p.chatPath, payload: r.payload, stream: r.stream, dropped: [], includeUsage: false, stripUsageOnly: r.stripUsageOnly };
+}
+
+/**
+ * Fetch without following redirects: a 3xx would carry credentials or leak an unexpected destination.
+ * @param {string | URL} url @param {RequestInit} init
+ */
+async function fetchNoRedirect(url, init) {
+  const res = await fetch(url, { ...init, redirect: 'manual' });
+  if (res.status >= 300 && res.status < 400) {
+    await res.body?.cancel().catch(() => {});
+    throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
+  }
+  return res;
+}
+
+/**
+ * POST a JSON request with 2-slot billing-retry fallback, bounded body reading, optional 2xx
+ * embedded-error detection, and guaranteed deadline cleanup.
+ * @param {any} ctx
+ * @param {Target} target
+ * @param {{
+ *   url: string,
+ *   payload: Uint8Array | string,
+ *   headers: (key: string) => Record<string, string>,
+ *   maxBytes?: number,
+ *   onTooLarge?: (res: Response) => Response,
+ *   acceptBody?: (body: any) => boolean,
+ *   embeddedRetryAfter?: boolean,
+ * }} options
+ */
+export async function postJsonWithFallback(
+  ctx,
+  target,
+  { url, payload, headers, maxBytes = MAX_UPSTREAM_RESPONSE_BYTES, onTooLarge, acceptBody, embeddedRetryAfter = false },
+) {
+  const { provider } = target;
+  const settings = ctx.config.providers[provider];
+  const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
+  const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
+  const started = performance.now();
+  try {
+    for (let attempt = 0; attempt < 2; attempt++) {
+      ctx.keySlot = attempt + 1;
+      const key = attempt === 0 ? ctx.keys[provider].key : settings.fallbackKey;
+      let res;
+      try {
+        res = await fetchNoRedirect(url, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...headers(key) },
+          body: payload,
+          signal: deadline.signal,
+        });
+      } catch (err) {
+        return { error: failure(ctx, target, err, deadline, timeoutMs) };
+      } finally {
+        ctx.timings.upstream = performance.now() - started;
+        ctx.log.upstream_ms = round1(ctx.timings.upstream);
+      }
+      if (!res.ok) {
+        const errText = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
+        const info = parseUpstreamError(errText);
+        if (attempt === 0 && settings.fallbackKey && retryableBilling(res.status, info, provider) && !deadline.signal.aborted) continue;
+        return { error: httpError(ctx, target, res.status, info, res.headers.get('retry-after')) };
+      }
+      let read;
+      try {
+        read = await readBoundedBytes(res, maxBytes);
+      } catch (err) {
+        return { error: failure(ctx, target, err, deadline, timeoutMs) };
+      }
+      if (read.tooLarge) {
+        if (onTooLarge) return { error: onTooLarge(res) };
+        return {
+          error: upstreamError(ctx, target, {
+            status: 502,
+            code: 'response_too_large',
+            message: `The ${PROVIDERS[provider].label} response exceeded the ${maxBytes / 1024 / 1024} MiB limit.`,
+            upstreamStatus: res.status,
+            billable: true,
+          }),
+        };
+      }
+      const text = DECODER.decode(read.bytes);
+      const body = parseJson(text);
+      if (acceptBody) {
+        const err = bodyError(body);
+        if (err && !acceptBody(body)) {
+          const info = errorInfo(err);
+          if (attempt === 0 && settings.fallbackKey && retryableBilling(info.httpCode, info, provider) && !deadline.signal.aborted) continue;
+          return { error: httpError(ctx, target, info.httpCode ?? 502, info, embeddedRetryAfter ? res.headers.get('retry-after') : null, res.status) };
+        }
+      }
+      return { res, rawBytes: read.bytes, text, body };
+    }
+  } finally {
+    deadline.clear();
+  }
 }
 
 /** @param {string | null} raw @param {(s: unknown) => string} redact */
@@ -250,17 +347,12 @@ async function chatAttempt(ctx, json, bytes, target) {
       return ctx.fail(504, 'upstream_timeout', 'Automatic request deadline exhausted.', target.headers);
     }
     try {
-      res = await fetch(up.url, {
+      res = await fetchNoRedirect(up.url, {
         method: 'POST',
         headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...auth },
         body: up.payload,
         signal: deadline.signal,
-        redirect: 'manual',
       });
-      if (res.status >= 300 && res.status < 400) {
-        await res.body?.cancel().catch(() => {});
-        throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
-      }
     } catch (err) {
       return broken(err);
     } finally {
@@ -369,166 +461,70 @@ export async function imageGenerations(ctx) {
   const up = openai.prepareImages(json);
   if (up.adjusted.length) target.headers['x-router-adjusted-params'] = up.adjusted.join(', ');
 
-  const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
-  const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
-  const started = performance.now();
-  let res;
-  let rawBytes;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    ctx.keySlot = attempt + 1;
-    const key = attempt === 0 ? ctx.keys[provider].key : ctx.config.providers[provider].fallbackKey;
-    try {
-      res = await fetch(ctx.config.providers[provider].baseUrl + openai.imagesPath, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...openai.authHeaders(key) },
-        body: up.payload,
-        signal: deadline.signal,
-        redirect: 'manual',
-      });
-      if (res.status >= 300 && res.status < 400) {
-        await res.body?.cancel().catch(() => {});
-        throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
-      }
-    } catch (err) {
-      deadline.clear();
-      return failure(ctx, target, err, deadline, timeoutMs);
-    } finally {
-      ctx.timings.upstream = performance.now() - started;
-      ctx.log.upstream_ms = round1(ctx.timings.upstream);
-    }
-    if (!res.ok) {
-      const text = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
-      const info = parseUpstreamError(text);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info, provider) && !deadline.signal.aborted) continue;
-      deadline.clear();
-      return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
-    }
-    let read;
-    try {
-      read = await readBoundedBytes(res, MAX_UPSTREAM_RESPONSE_BYTES);
-    } catch (err) {
-      deadline.clear();
-      return failure(ctx, target, err, deadline, timeoutMs);
-    }
-    if (read.tooLarge) {
-      deadline.clear();
+  const imagesTooLarge = () =>
+    new GatewayError(
+      502,
+      'response_too_large',
+      `The generated images exceed the ${MAX_RESPONSE_BYTES / 1e6} MB response limit: request fewer images, a smaller size, or output_format "jpeg" or "webp" with a lower output_compression.`,
+    );
+  const out = await postJsonWithFallback(ctx, target, {
+    url: ctx.config.providers[provider].baseUrl + openai.imagesPath,
+    payload: up.payload,
+    headers: openai.authHeaders,
+    onTooLarge: () => {
       recordUsage(ctx, { provider, model, error: true, billable: true, usage: null, usageFinal: false });
-      throw new GatewayError(
-        502,
-        'response_too_large',
-        `The generated images exceed the ${MAX_RESPONSE_BYTES / 1e6} MB response limit: request fewer images, a smaller size, or output_format "jpeg" or "webp" with a lower output_compression.`,
-      );
-    }
-    rawBytes = read.bytes;
-    break;
-  }
-  deadline.clear();
-  const body = parseJson(DECODER.decode(rawBytes));
+      throw imagesTooLarge();
+    },
+  });
+  if (out.error) return out.error;
+  const { res, rawBytes, body } = out;
   if (!isObject(body) || !Array.isArray(body.data)) {
     return upstreamError(ctx, target, { status: 502, code: 'provider_error', message: 'Unreadable response from the OpenAI Images API.', upstreamStatus: res.status, billable: true });
   }
   const usage = normalizeImageUsage(body.usage, body.data.length);
   if (rawBytes.byteLength > MAX_RESPONSE_BYTES) {
     recordUsage(ctx, { provider, model, error: true, billable: true, usage, usageFinal: usage !== null });
-    throw new GatewayError(
-      502,
-      'response_too_large',
-      `The generated images exceed the ${MAX_RESPONSE_BYTES / 1e6} MB response limit: request fewer images, a smaller size, or output_format "jpeg" or "webp" with a lower output_compression.`,
-    );
+    throw imagesTooLarge();
   }
   const scrubbed = scrubImages(body, ctx.redactor.values);
   const tooLarge = scrubbed.changed ? Buffer.byteLength(/** @type {string} */ (scrubbed.out)) > MAX_RESPONSE_BYTES : false;
   recordUsage(ctx, { provider, model, error: tooLarge, billable: true, usage, usageFinal: usage !== null });
-  if (tooLarge) {
-    throw new GatewayError(
-      502,
-      'response_too_large',
-      `The generated images exceed the ${MAX_RESPONSE_BYTES / 1e6} MB response limit: request fewer images, a smaller size, or output_format "jpeg" or "webp" with a lower output_compression.`,
-    );
-  }
+  if (tooLarge) throw imagesTooLarge();
   return new Response(scrubbed.changed ? scrubbed.out : rawBytes, {
     status: res.status,
     headers: { 'content-type': 'application/json; charset=utf-8', ...target.headers },
   });
 }
 
-export async function decisions(ctx) {
-  const { bytes, json } = await readBody(ctx.request, MAX_BODY_BYTES);
+async function openaiJsonPassthrough(ctx, { path, acceptBody, normalizeUsage, bytes, json }) {
   const { provider, model } = routeDecisionModel(json.model);
   ctx.log.provider = provider;
   ctx.log.model = model;
   requireKey(ctx, provider);
   const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
-
-  const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
-  const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
-  const started = performance.now();
-  let res;
-  let text = '';
-  let body;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    ctx.keySlot = attempt + 1;
-    const key = attempt === 0 ? ctx.keys[provider].key : ctx.config.providers[provider].fallbackKey;
-    try {
-      res = await fetch(ctx.config.providers[provider].baseUrl + openai.decisionsPath, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...openai.authHeaders(key) },
-        body: bytes,
-        signal: deadline.signal,
-        redirect: 'manual',
-      });
-      if (res.status >= 300 && res.status < 400) {
-        await res.body?.cancel().catch(() => {});
-        throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
-      }
-    } catch (err) {
-      deadline.clear();
-      return failure(ctx, target, err, deadline, timeoutMs);
-    } finally {
-      ctx.timings.upstream = performance.now() - started;
-      ctx.log.upstream_ms = round1(ctx.timings.upstream);
-    }
-    if (!res.ok) {
-      const errText = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
-      const info = parseUpstreamError(errText);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info, provider) && !deadline.signal.aborted) continue;
-      deadline.clear();
-      return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
-    }
-    let read;
-    try {
-      read = await readBoundedBytes(res, MAX_UPSTREAM_RESPONSE_BYTES);
-    } catch (err) {
-      deadline.clear();
-      return failure(ctx, target, err, deadline, timeoutMs);
-    }
-    if (read.tooLarge) {
-      deadline.clear();
-      return upstreamError(ctx, target, {
-        status: 502,
-        code: 'response_too_large',
-        message: `The ${PROVIDERS[provider].label} response exceeded the ${MAX_UPSTREAM_RESPONSE_BYTES / 1024 / 1024} MiB limit.`,
-        upstreamStatus: res.status,
-        billable: true,
-      });
-    }
-    text = DECODER.decode(read.bytes);
-    body = parseJson(text);
-    const err = bodyError(body);
-    if (err && !(isObject(body) && Array.isArray(body.answers))) {
-      const info = errorInfo(err);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info, provider) && !deadline.signal.aborted) continue;
-      deadline.clear();
-      return httpError(ctx, target, info.httpCode ?? 502, info, null, res.status);
-    }
-    break;
-  }
-  deadline.clear();
-  const usage = normalizeDecisionUsage(isObject(body) ? body.usage : null);
+  const out = await postJsonWithFallback(ctx, target, {
+    url: ctx.config.providers[provider].baseUrl + path,
+    payload: bytes,
+    headers: openai.authHeaders,
+    acceptBody,
+  });
+  if (out.error) return out.error;
+  const usage = normalizeUsage(isObject(out.body) ? out.body.usage : null);
   recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
-  return new Response(scrubReply(text, body, ctx.redactor.values), {
-    status: res.status,
-    headers: { 'content-type': safeContentType(res.headers.get('content-type'), ctx.redact), ...target.headers },
+  return new Response(scrubReply(out.text, out.body, ctx.redactor.values), {
+    status: out.res.status,
+    headers: { 'content-type': safeContentType(out.res.headers.get('content-type'), ctx.redact), ...target.headers },
+  });
+}
+
+export async function decisions(ctx) {
+  const { bytes, json } = await readBody(ctx.request, MAX_BODY_BYTES);
+  return openaiJsonPassthrough(ctx, {
+    path: openai.decisionsPath,
+    acceptBody: (body) => isObject(body) && Array.isArray(body.answers),
+    normalizeUsage: normalizeDecisionUsage,
+    bytes,
+    json,
   });
 }
 
@@ -537,81 +533,12 @@ export async function responses(ctx) {
   if (json.stream === true) {
     throw new GatewayError(400, 'streaming_unsupported', 'Streaming is not supported on /v1/responses.');
   }
-  const { provider, model } = routeDecisionModel(json.model);
-  ctx.log.provider = provider;
-  ctx.log.model = model;
-  requireKey(ctx, provider);
-  const target = { provider, model, headers: { 'x-router-provider': provider, 'x-router-model': ctx.redact(model) } };
-
-  const timeoutMs = ctx.upstreamTimeoutMs ?? UPSTREAM_TIMEOUT_MS;
-  const deadline = upstreamDeadline(ctx.request.signal, timeoutMs);
-  const started = performance.now();
-  let res;
-  let text = '';
-  let body;
-  for (let attempt = 0; attempt < 2; attempt++) {
-    ctx.keySlot = attempt + 1;
-    const key = attempt === 0 ? ctx.keys[provider].key : ctx.config.providers[provider].fallbackKey;
-    try {
-      res = await fetch(ctx.config.providers[provider].baseUrl + openai.responsesPath, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json', 'user-agent': USER_AGENT, ...openai.authHeaders(key) },
-        body: bytes,
-        signal: deadline.signal,
-        redirect: 'manual',
-      });
-      if (res.status >= 300 && res.status < 400) {
-        await res.body?.cancel().catch(() => {});
-        throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
-      }
-    } catch (err) {
-      deadline.clear();
-      return failure(ctx, target, err, deadline, timeoutMs);
-    } finally {
-      ctx.timings.upstream = performance.now() - started;
-      ctx.log.upstream_ms = round1(ctx.timings.upstream);
-    }
-    if (!res.ok) {
-      const errText = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
-      const info = parseUpstreamError(errText);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info, provider) && !deadline.signal.aborted) continue;
-      deadline.clear();
-      return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
-    }
-    let read;
-    try {
-      read = await readBoundedBytes(res, MAX_UPSTREAM_RESPONSE_BYTES);
-    } catch (err) {
-      deadline.clear();
-      return failure(ctx, target, err, deadline, timeoutMs);
-    }
-    if (read.tooLarge) {
-      deadline.clear();
-      return upstreamError(ctx, target, {
-        status: 502,
-        code: 'response_too_large',
-        message: `The ${PROVIDERS[provider].label} response exceeded the ${MAX_UPSTREAM_RESPONSE_BYTES / 1024 / 1024} MiB limit.`,
-        upstreamStatus: res.status,
-        billable: true,
-      });
-    }
-    text = DECODER.decode(read.bytes);
-    body = parseJson(text);
-    const err = bodyError(body);
-    if (err && !(isObject(body) && Array.isArray(body.output))) {
-      const info = errorInfo(err);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info, provider) && !deadline.signal.aborted) continue;
-      deadline.clear();
-      return httpError(ctx, target, info.httpCode ?? 502, info, null, res.status);
-    }
-    break;
-  }
-  deadline.clear();
-  const usage = normalizeResponseUsage(isObject(body) ? body.usage : null);
-  recordUsage(ctx, { provider, model, error: false, billable: true, usage, usageFinal: usage !== null });
-  return new Response(scrubReply(text, body, ctx.redactor.values), {
-    status: res.status,
-    headers: { 'content-type': safeContentType(res.headers.get('content-type'), ctx.redact), ...target.headers },
+  return openaiJsonPassthrough(ctx, {
+    path: openai.responsesPath,
+    acceptBody: (body) => isObject(body) && Array.isArray(body.output),
+    normalizeUsage: normalizeResponseUsage,
+    bytes,
+    json,
   });
 }
 
@@ -661,7 +588,7 @@ export function upstreamDeadline(clientSignal, timeoutMs) {
  * @param {Response} res @param {number} maxBytes
  * @returns {Promise<{bytes: Uint8Array, tooLarge: boolean}>}
  */
-export async function readBoundedBytes(res, maxBytes) {
+async function readBoundedBytes(res, maxBytes) {
   const encoding = res.headers.get('content-encoding');
   const declared = res.headers.get('content-length');
   if (!encoding && declared && /^\d{1,15}$/.test(declared) && Number(declared) > maxBytes) {
@@ -726,7 +653,7 @@ export async function readText(res, max) {
  * @param {any} ctx @param {Target} target @param {number} status @param {UpstreamErrorInfo} info
  * @param {string | null} retryAfter @param {number} [upstreamStatus]
  */
-export function httpError(ctx, target, status, info, retryAfter, upstreamStatus = status) {
+function httpError(ctx, target, status, info, retryAfter, upstreamStatus = status) {
   const reason = classifyFallback({ provider: target.provider, status, info, aborted: ctx.request.signal.aborted });
   if (reason) target.failure = { reason, retryAfter };
   const mapped = mapUpstreamStatus(target.provider, status, info);
@@ -749,7 +676,7 @@ export function httpError(ctx, target, status, info, retryAfter, upstreamStatus 
  * A failed fetch or body read: client gone, timeout, or unreachable/broken connection.
  * @param {any} ctx @param {Target} target @param {unknown} err @param {{timedOut: boolean}} deadline @param {number} timeoutMs
  */
-export function failure(ctx, target, err, deadline, timeoutMs) {
+function failure(ctx, target, err, deadline, timeoutMs) {
   if (ctx.request.signal.aborted) return clientGone(ctx, target);
   target.failure = { reason: classifyFallback({ network: true }), retryAfter: null };
   if (deadline.timedOut) {
@@ -963,11 +890,7 @@ export async function verifyProviderKey(provider, key, ctx) {
   const adapter = provider === 'claude' ? claude : PASSTHROUGH[provider];
   const { url, headers } = adapter.verifyRequest(ctx.config.providers[provider].baseUrl, key);
   const signal = AbortSignal.any([AbortSignal.timeout(VERIFY_TIMEOUT_MS), ctx.request.signal]);
-  const res = await fetch(url, { headers: { 'user-agent': USER_AGENT, ...headers }, redirect: 'manual', signal });
-  if (res.status >= 300 && res.status < 400) {
-    await res.body?.cancel().catch(() => {});
-    throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
-  }
+  const res = await fetchNoRedirect(url, { headers: { 'user-agent': USER_AGENT, ...headers }, signal });
   await res.body?.cancel().catch(() => {});
   const refused = res.status >= 400 && res.status < 500 && res.status !== 408 && res.status !== 429;
   return { verified: res.ok ? true : refused ? false : null, upstream_status: res.status };
