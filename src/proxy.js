@@ -789,7 +789,7 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
   const { signal } = deadline;
   const tap =
     provider === 'claude'
-      ? claude.createStreamTranslator({ model, created: Math.floor(ctx.now() / 1000), includeUsage: up.includeUsage })
+      ? claude.createStreamTranslator({ model, created: Math.floor(ctx.now() / 1000), includeUsage: up.includeUsage, checkEmbeddedError: Boolean(target.automatic) })
       : createRelay({ stripUsageOnly: up.stripUsageOnly, normalize: PASSTHROUGH[provider].usage, model: target.automatic || provider === 'morph' ? model : undefined });
   const reader = /** @type {ReadableStream<Uint8Array>} */ (res.body).getReader();
   const parser = createSSEParser();
@@ -861,11 +861,10 @@ async function relayStream(ctx, target, up, res, deadline, timeoutMs) {
             const { done, value } = await reader.read();
             let out = '';
             for (const item of done ? parser.end() : parser.push(value)) {
-              const embeddedError = target.automatic && 'data' in item ? bodyError(parseJson(item.data)) : null;
-              const step = embeddedError ? { error: embeddedError } : tap.onItem(item);
+              const step = tap.onItem(item);
               if (step.out) {
                 if (!step.out.startsWith(':')) committed = true;
-                out += scrubber.push(step.out);
+                out += scrubber.push(step.out, step.json);
               }
               if (step.error) {
                 // Normalized and scrubbed; anything after it (including a [DONE]) is dropped.

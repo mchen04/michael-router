@@ -3,6 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { GatewayError } from '../http.js';
 import { modelInfo } from '../pricing.js';
 import { serializeJson } from '../sse.js';
+import { bodyError } from './passthrough.js';
 
 export const ANTHROPIC_VERSION = '2023-06-01';
 const DEFAULT_MAX_TOKENS_CAP = 32000;
@@ -356,14 +357,14 @@ export function translateResponse(msg, { model, created }) {
 /**
  * One step of a stream tap: text to relay, the end of the stream, or an in-stream upstream error
  * (the provider's raw error object; the proxy normalizes and scrubs it).
- * @typedef {{out?: string, done?: boolean, error?: Record<string, any>}} StreamStep
+ * @typedef {{out?: string, json?: unknown, done?: boolean, error?: Record<string, any>}} StreamStep
  */
 
 /**
  * Streaming translator: one Messages SSE event in, zero or more chat.completion.chunk events out.
- * @param {{model: string, created: number, includeUsage: boolean}} options
+ * @param {{model: string, created: number, includeUsage: boolean, checkEmbeddedError?: boolean}} options
  */
-export function createStreamTranslator({ model, created, includeUsage }) {
+export function createStreamTranslator({ model, created, includeUsage, checkEmbeddedError = false }) {
   let id = `chatcmpl-${randomUUID()}`;
   /** @type {Record<string, any>} */
   let rawUsage = {};
@@ -373,8 +374,10 @@ export function createStreamTranslator({ model, created, includeUsage }) {
 
   const usage = () => (Object.keys(rawUsage).length ? usageFromMessages(rawUsage) : null);
   /** @param {Record<string, unknown>} delta @param {string | null} [finish] */
-  const chunk = (delta, finish = null) =>
-    serializeJson({ id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, logprobs: null, finish_reason: finish }] });
+  const chunk = (delta, finish = null) => {
+    const json = { id, object: 'chat.completion.chunk', created, model, choices: [{ index: 0, delta, logprobs: null, finish_reason: finish }] };
+    return { out: serializeJson(json), json };
+  };
 
   return {
     get usage() {
@@ -395,12 +398,16 @@ export function createStreamTranslator({ model, created, includeUsage }) {
       } catch {
         return {};
       }
+      if (checkEmbeddedError) {
+        const embedded = bodyError(e);
+        if (embedded) return { error: embedded };
+      }
       if (!isObject(e)) return {};
       switch (e.type) {
         case 'message_start': {
           if (typeof e.message?.id === 'string') id = e.message.id;
           if (isObject(e.message?.usage)) rawUsage = { ...e.message.usage };
-          return { out: chunk({ role: 'assistant', content: '' }) };
+          return chunk({ role: 'assistant', content: '' });
         }
         case 'content_block_start': {
           const block = e.content_block;
@@ -408,25 +415,25 @@ export function createStreamTranslator({ model, created, includeUsage }) {
           if (block.type === 'tool_use') {
             const index = tools.size;
             tools.set(e.index, { index, hasArguments: false });
-            return { out: chunk({ tool_calls: [{ index, id: block.id, type: 'function', function: { name: block.name, arguments: '' } }] }) };
+            return chunk({ tool_calls: [{ index, id: block.id, type: 'function', function: { name: block.name, arguments: '' } }] });
           }
-          if (block.type === 'text' && typeof block.text === 'string' && block.text !== '') return { out: chunk({ content: block.text }) };
+          if (block.type === 'text' && typeof block.text === 'string' && block.text !== '') return chunk({ content: block.text });
           if (block.type === 'thinking' && typeof block.thinking === 'string' && block.thinking !== '') {
-            return { out: chunk({ reasoning_content: block.thinking }) };
+            return chunk({ reasoning_content: block.thinking });
           }
           return {};
         }
         case 'content_block_delta': {
           const d = e.delta;
           if (!isObject(d)) return {};
-          if (d.type === 'text_delta' && typeof d.text === 'string' && d.text !== '') return { out: chunk({ content: d.text }) };
+          if (d.type === 'text_delta' && typeof d.text === 'string' && d.text !== '') return chunk({ content: d.text });
           const tool = tools.get(e.index);
           if (d.type === 'input_json_delta' && typeof d.partial_json === 'string' && d.partial_json !== '' && tool) {
             tool.hasArguments = true;
-            return { out: chunk({ tool_calls: [{ index: tool.index, function: { arguments: d.partial_json } }] }) };
+            return chunk({ tool_calls: [{ index: tool.index, function: { arguments: d.partial_json } }] });
           }
           if (d.type === 'thinking_delta' && typeof d.thinking === 'string' && d.thinking !== '') {
-            return { out: chunk({ reasoning_content: d.thinking }) };
+            return chunk({ reasoning_content: d.thinking });
           }
           return {}; // signature_delta, citations, empty fragments
         }
@@ -435,7 +442,7 @@ export function createStreamTranslator({ model, created, includeUsage }) {
           const tool = tools.get(e.index);
           if (!tool || tool.hasArguments) return {};
           tool.hasArguments = true;
-          return { out: chunk({ tool_calls: [{ index: tool.index, function: { arguments: '{}' } }] }) };
+          return chunk({ tool_calls: [{ index: tool.index, function: { arguments: '{}' } }] });
         }
         case 'message_delta': {
           if (isObject(e.usage)) {
@@ -443,12 +450,15 @@ export function createStreamTranslator({ model, created, includeUsage }) {
             for (const [k, v] of Object.entries(e.usage)) if (typeof v === 'number') rawUsage[k] = v;
             usageFinal = true;
           }
-          return { out: chunk({}, finishReason(e.delta?.stop_reason)) };
+          return chunk({}, finishReason(e.delta?.stop_reason));
         }
         case 'message_stop': {
           const u = usage();
-          const out = includeUsage && u ? serializeJson({ id, object: 'chat.completion.chunk', created, model, choices: [], usage: openAIUsage(u) }) : '';
-          return { out, done: true };
+          if (includeUsage && u) {
+            const json = { id, object: 'chat.completion.chunk', created, model, choices: [], usage: openAIUsage(u) };
+            return { out: serializeJson(json), json, done: true };
+          }
+          return { out: '', done: true };
         }
         case 'error':
           return { error: isObject(e.error) ? e.error : {} };

@@ -359,8 +359,12 @@ export function createRelay({ stripUsageOnly, normalize = normalizeUsage, model 
         finalChunk = usageOnly || (Array.isArray(json.choices) && json.choices.some((c) => isObject(c) && c.finish_reason != null));
       }
       if (stripUsageOnly && usageOnly && json.usage) return {};
-      if (model && isObject(json)) item = { ...item, data: JSON.stringify({ ...json, model }) };
-      return { out: serializeEvent(item) };
+      let outJson = json;
+      if (model && isObject(json)) {
+        outJson = { ...json, model };
+        item = { ...item, data: JSON.stringify(outJson) };
+      }
+      return { out: serializeEvent(item), json: outJson };
     },
   };
 }

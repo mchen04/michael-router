@@ -168,3 +168,26 @@ test('short secrets are still redacted on field switch, empty deltas, empty fini
   assert.equal(s5.push(event({ reasoning_content: 'Checked documentation.' })), '');
   assert.ok(s5.push(text('Here ')).includes('Here '), 'content streams after field switch');
 });
+
+test('stream scrubber keeps push/render in lockstep on empty keys, slash/newline keys, non-array choices, and unsafe choice indices', () => {
+  const secret = 'SECRET1234567890';
+  const s1 = createStreamScrubber(createRedactor([secret]).values);
+  const out1 =
+    s1.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { '': 'SECRET1234', 'a/name': 'ok ', 'k\n1': 'x ', content: `${secret} ` } }] })}\n\n`) +
+    s1.push(`data: ${JSON.stringify({ choices: [{ index: 0, delta: { content: '567890 ' } }] })}\n\n`) +
+    s1.end();
+  assert.ok(!out1.includes(secret), 'must not desync and leak secret in delta.content');
+  assert.equal(joinedText(out1), '[redacted] 567890 ');
+
+  // Non-array choices and slash root keys with \u escapes must never throw TypeError in render().
+  const s2 = createStreamScrubber(createRedactor([secret]).values);
+  const nonArr = s2.push('data: {"choices":{"0":{"delta":{"content":"caf\\u00e9"}}}}\n\n') + s2.end();
+  assert.ok(nonArr.includes('caf'));
+  const slashKey = s2.push('data: {"choices/0/delta/content":"caf\\u00e9"}\n\n') + s2.end();
+  assert.ok(slashKey.includes('caf'));
+
+  // Unsafe choice index (1e21) must still scrub without crashing or desyncing.
+  const s3 = createStreamScrubber(createRedactor([secret]).values);
+  const bigIdx = s3.push(`data: ${JSON.stringify({ choices: [{ index: 1e21, delta: { content: `${secret} ` } }] })}\n\n`) + s3.end();
+  assert.ok(!bigIdx.includes(secret));
+});
