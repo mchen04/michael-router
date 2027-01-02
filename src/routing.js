@@ -91,23 +91,35 @@ export function usesTools(body) {
     (Array.isArray(body.messages) && body.messages.some((m) => m?.role === 'tool' || m?.tool_calls?.length > 0));
 }
 
-export function retryableBilling(status, info) {
-  if (![401, 402, 403, 429].includes(status)) return false;
-  const text = [info.code, info.message, ...(info.reasons ?? [])].join(' ');
+const SAFETY_OR_CONTEXT_ERROR = /context[_ -]?(?:length|window)|prompt.{0,20}too long|maximum context|content[_ -]?(?:policy|filter)|safety|refusal|(?:prompt|input)[_ -]too[_ -]long/i;
+const ANTHROPIC_LOW_CREDIT = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+
+/** @param {string | undefined} provider @param {number | undefined} status @param {Record<string, any>} [info] */
+const isAnthropicLowCredit = (provider, status, info = {}) =>
+  provider === 'claude' &&
+  status === 400 &&
+  info?.code === 'invalid_request_error' &&
+  typeof info.message === 'string' &&
+  info.message.trim() === ANTHROPIC_LOW_CREDIT;
+
+/** @param {number | undefined} status @param {Record<string, any>} [info] @param {string} [provider] */
+export function retryableBilling(status, info = {}, provider) {
+  if (isAnthropicLowCredit(provider, status, info)) return true;
+  if (status === 402) return true;
+  if (![401, 403, 429].includes(status)) return false;
+  const text = [info.code, info.message, ...(info.reasons ?? []), ...(info.signals ?? [])].join(' ');
   return /insufficient_quota|credit|billing|payment|balance|quota.{0,60}(?:exhaust|daily|monthly|per.day)|(?:exhaust|insufficient|daily|monthly).{0,60}quota/i.test(text);
 }
 
-const SAFETY_OR_CONTEXT_ERROR = /context[_ -]?(?:length|window)|prompt.{0,20}too long|maximum context|content[_ -]?(?:policy|filter)|safety|refusal|(?:prompt|input)[_ -]too[_ -]long/i;
-const ANTHROPIC_LOW_CREDIT = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
 const FALLBACK_RULES = [
   { reason: null, matches: ({ success, committed, aborted }) => success || committed || aborted },
   { reason: null, matches: ({ info }) => SAFETY_OR_CONTEXT_ERROR.test([info.code, info.message, ...(info.reasons ?? [])].join(' ')) },
-  { reason: 'quota_exhausted', matches: ({ provider, status, info }) => provider === 'claude' && status === 400 && info.code === 'invalid_request_error' && typeof info.message === 'string' && info.message.trim() === ANTHROPIC_LOW_CREDIT },
+  { reason: 'quota_exhausted', matches: ({ provider, status, info }) => isAnthropicLowCredit(provider, status, info) },
   { reason: null, matches: ({ status, info }) => status == null && ['authentication_error', 'permission_error', 'invalid_request_error', 'not_found_error'].some((code) => [info.code, ...info.reasons].includes(code)) },
   { reason: 'not_configured', matches: ({ configured }) => configured === false },
   { reason: 'unavailable', matches: ({ network }) => network },
   { reason: null, matches: ({ status }) => [400, 404, 413, 422].includes(status) },
-  { reason: 'quota_exhausted', matches: ({ status, info }) => status === 402 || retryableBilling(status, info) || [info.code, ...info.reasons].includes('insufficient_quota') || (status == null && [info.code, ...info.reasons].includes('billing_error')) },
+  { reason: 'quota_exhausted', matches: ({ provider, status, info }) => status === 402 || retryableBilling(status, info, provider) || [info.code, ...info.reasons].includes('insufficient_quota') || (status == null && [info.code, ...info.reasons].includes('billing_error')) },
   { reason: 'rate_limited', matches: ({ status, info }) => status === 429 || (status == null && ['rate_limit_error', 'rate_limit_exceeded'].some((code) => [info.code, ...info.reasons].includes(code))) },
   { reason: null, matches: ({ status }) => status === 401 || status === 403 },
   { reason: 'unavailable', matches: ({ status, info }) => [500, 502, 503, 504, 529].includes(status) || (status == null && ['api_error', 'overloaded_error', 'timeout_error', 'server_error'].some((code) => [info.code, ...info.reasons].includes(code))) },

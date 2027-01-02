@@ -113,7 +113,7 @@ async function createInteraction(ctx, target, payload) {
       if (!res.ok || (embedded && !Array.isArray(body?.steps))) {
         const info = parseUpstreamError(res.ok ? text : await readText(res, ERROR_BODY_MAX_BYTES).catch(() => ''));
         const status = res.ok ? info.httpCode ?? 502 : res.status;
-        if (attempt === 0 && settings.fallbackKey && retryableBilling(status, info) && !deadline.signal.aborted) continue;
+        if (attempt === 0 && settings.fallbackKey && retryableBilling(status, info, provider) && !deadline.signal.aborted) continue;
         return { error: httpError(ctx, target, status, info, res.headers.get('retry-after'), res.status) };
       }
       if (text.length > MAX_MEDIA_RESPONSE_BYTES) {
@@ -217,7 +217,7 @@ async function requestFile(ctx, suffix) {
       }
       if (res.ok) return { res, target, deadline, timeoutMs };
       info = parseUpstreamError(await readText(res, ERROR_BODY_MAX_BYTES).catch(() => ''));
-      if (res.status !== 403 && res.status !== 404) break;
+      if (deadline.signal.aborted || (res.status !== 403 && res.status !== 404 && !retryableBilling(res.status, info, provider))) break;
     }
   } catch (err) {
     deadline.clear();

@@ -265,8 +265,8 @@ A 200 response containing only an error becomes an error response.
 The included provider supports the same two key slots; its environment names are in `DEPLOY.md`.
 A stored key replaces slot 1. Slot 2 always comes from the fallback environment variable.
 A fallback alone does not configure a provider.
-The router retries once when slot 1 returns HTTP 401, 402, 403 or 429 with clear billing evidence.
-This includes credit, billing, payment or balance errors, `insufficient_quota`, and exhausted, daily or monthly quota errors.
+The router retries once when slot 1 returns HTTP 402, Anthropic's HTTP 400 low-credit balance diagnostic, or HTTP 401/403/429 with clear billing evidence.
+This includes credit, billing, payment or balance errors, `insufficient_quota` (in `code`, `type`, `status`, or `message`), and exhausted, daily or monthly quota errors, including `/v1/files` billing refusals.
 A generic rate limit, generic quota limit, invalid key, network error or timeout does not trigger a retry.
 A 200 JSON error with one of those numeric statuses follows the same rule.
 Both key attempts share the explicit request's 295-second deadline, or the remaining automatic budget (§2.1).

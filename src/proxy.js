@@ -271,7 +271,7 @@ async function chatAttempt(ctx, json, bytes, target) {
     if (!res.ok) {
       const text = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
       const info = parseUpstreamError(text);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info) && !deadline.signal.aborted) continue;
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info, provider) && !deadline.signal.aborted) continue;
       deadline.clear();
       return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
     }
@@ -289,7 +289,7 @@ async function chatAttempt(ctx, json, bytes, target) {
     if (err && !(isObject(body) && (Array.isArray(body.choices) || body.type === 'message'))) {
       // A 2xx carrying only an error (OpenRouter does this) is an error, mapped by its code.
       const info = errorInfo(err);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info) && !deadline.signal.aborted) continue;
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info, provider) && !deadline.signal.aborted) continue;
       deadline.clear();
       return httpError(ctx, target, info.httpCode ?? 502, info, null, res.status);
     }
@@ -377,7 +377,7 @@ export async function imageGenerations(ctx) {
     if (!res.ok) {
       const text = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
       const info = parseUpstreamError(text);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info) && !deadline.signal.aborted) continue;
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info, provider) && !deadline.signal.aborted) continue;
       deadline.clear();
       return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
     }
@@ -447,7 +447,7 @@ export async function decisions(ctx) {
     if (!res.ok) {
       const errText = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
       const info = parseUpstreamError(errText);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info) && !deadline.signal.aborted) continue;
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info, provider) && !deadline.signal.aborted) continue;
       deadline.clear();
       return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
     }
@@ -463,7 +463,7 @@ export async function decisions(ctx) {
     const err = bodyError(body);
     if (err && !(isObject(body) && Array.isArray(body.answers))) {
       const info = errorInfo(err);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info) && !deadline.signal.aborted) continue;
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info, provider) && !deadline.signal.aborted) continue;
       deadline.clear();
       return httpError(ctx, target, info.httpCode ?? 502, info, null, res.status);
     }
@@ -520,7 +520,7 @@ export async function responses(ctx) {
     if (!res.ok) {
       const errText = await readText(res, ERROR_BODY_MAX_BYTES).catch(() => '');
       const info = parseUpstreamError(errText);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info) && !deadline.signal.aborted) continue;
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(res.status, info, provider) && !deadline.signal.aborted) continue;
       deadline.clear();
       return httpError(ctx, target, res.status, info, res.headers.get('retry-after'));
     }
@@ -536,7 +536,7 @@ export async function responses(ctx) {
     const err = bodyError(body);
     if (err && !(isObject(body) && Array.isArray(body.output))) {
       const info = errorInfo(err);
-      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info) && !deadline.signal.aborted) continue;
+      if (attempt === 0 && ctx.config.providers[provider].fallbackKey && retryableBilling(info.httpCode, info, provider) && !deadline.signal.aborted) continue;
       deadline.clear();
       return httpError(ctx, target, info.httpCode ?? 502, info, null, res.status);
     }
