@@ -173,10 +173,9 @@ test('no secret or prompt reaches logs, events or the store across the whole API
   for (const r of providers.requests) assert.ok(!JSON.stringify(r.headers).includes(PASSWORD), 'the router password never reaches a provider');
 
   assert.equal((await fetch(`${dev.url}/`)).status, 200);
-  await new Promise((r) => setTimeout(r, 300)); // background event/usage writes
+  await dev.stop(); // awaits all tracked waitUntil event/usage writes before exiting
   const tables = await dumpRouterTables(dbUrl);
   const dump = JSON.stringify(tables);
-  await dev.stop();
   const { stdout, stderr } = dev.output();
   for (const [name, text] of [
     ['stdout', stdout],
@@ -238,13 +237,21 @@ test('error text quoting the prompt or other client text reaches the client, nev
     ];
     const texts = await run(echo.url, steps, PASSWORD);
     for (const [i, text] of texts.entries()) assert.ok(text.includes(MARKER), `step ${i}: the client gets the error text`);
-    await new Promise((r) => setTimeout(r, 300)); // background event/usage writes
-    const events = await (await fetch(`${echo.url}/control/errors?limit=200`, { headers: { authorization: `Bearer ${PASSWORD}` } })).json();
+    const deadline = Date.now() + 5000;
+    /** @type {any[]} */
+    let events = [];
+    let controlRequests = 0;
+    for (;;) {
+      controlRequests++;
+      events = await (await fetch(`${echo.url}/control/errors?limit=200`, { headers: { authorization: `Bearer ${PASSWORD}` } })).json();
+      if (events.length >= steps.length || Date.now() >= deadline) break;
+      await new Promise((r) => setTimeout(r, 20));
+    }
     assert.equal(events.length, steps.length, 'every error is recorded');
     assert.ok(events.every((/** @type {any} */ e) => typeof e.message === 'string' && e.message !== ''), 'with a static message');
+    await echo.stop();
     const tables = await dumpRouterTables(echoUrl);
     const dump = JSON.stringify(tables);
-    await echo.stop();
     const { stdout, stderr } = echo.output();
     for (const [name, text] of [
       ['events', JSON.stringify(events)],
@@ -255,7 +262,7 @@ test('error text quoting the prompt or other client text reaches the client, nev
       assert.ok(!text.includes(MARKER), `${name} contains client text`);
     }
     assert.equal(tables.events.length, steps.length, 'the events are in the store');
-    assert.equal(checkLogs(stdout, stderr, steps.length + 1).length, steps.length + 1);
+    assert.equal(checkLogs(stdout, stderr, steps.length + controlRequests).length, steps.length + controlRequests);
   } finally {
     await echo.stop();
   }
@@ -271,7 +278,6 @@ test('ROUTER_PASSWORD (plaintext) server: the password never appears in logs, re
     { path: '/control/errors', status: 200 },
   ];
   await run(plain.url, steps, PLAIN_PASSWORD);
-  await new Promise((r) => setTimeout(r, 100));
   await plain.stop();
   const { stdout, stderr } = plain.output();
   for (const text of [stdout, stderr]) {

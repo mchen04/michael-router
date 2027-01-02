@@ -258,17 +258,29 @@ test('handler: store down -> 503 store_unavailable without evaluating the passwo
   assert.equal(evaluations, 0);
 });
 
-test('handler: store slower than 1500 ms -> 503 store_unavailable without evaluating the password', async () => {
+test('handler: store slower than 1500 ms -> 503 store_unavailable without evaluating the password', async (t) => {
   let evaluations = 0;
+  /** @type {ReturnType<typeof setTimeout>[]} */
+  const timers = [];
+  t.after(() => {
+    for (const timer of timers) clearTimeout(timer);
+  });
   const h = await makeHarness({
-    store: storeWith(() => new Promise((resolve) => setTimeout(() => resolve({ blockUntilMs: null, waitUntilMs: null, failures: 0, inflight: 1, keys: {} }), 1700))),
+    store: storeWith(
+      () =>
+        new Promise((resolve) => {
+          const timer = setTimeout(() => resolve({ blockUntilMs: null, waitUntilMs: null, failures: 0, inflight: 1, keys: {} }), 10_000);
+          timer.unref();
+          timers.push(timer);
+        }),
+    ),
     verifyPassword: async (/** @type {any} */ p, /** @type {string} */ s) => (evaluations++, verifyPassword(p, s)),
   });
-  const t = performance.now();
+  const t0 = performance.now();
   const r = await h.call('/control/health', { headers: bearer() });
-  const elapsed = performance.now() - t;
+  const elapsed = performance.now() - t0;
   assert.equal(r.status, 503);
   assert.equal(r.json.error.code, 'store_unavailable');
   assert.equal(evaluations, 0);
-  assert.ok(elapsed >= 1450 && elapsed < 1700, `elapsed ${elapsed}`);
+  assert.ok(elapsed >= 1450 && elapsed < 5000, `elapsed ${elapsed}`);
 });

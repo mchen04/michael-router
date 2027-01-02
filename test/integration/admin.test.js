@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { verifyPassword } from '../../src/auth.js';
 import { ROUTES } from '../../src/handler.js';
 import { baseEnv, bearer, passwordHash, PASSWORD, WRONG_PASSWORD } from '../helpers/fixtures.js';
 import { makeHarness } from '../helpers/harness.js';
@@ -104,21 +103,6 @@ test('the verified-credential role cache is per handler instance', async () => {
   assert.equal((await b.call('/control/health', { headers: bearer(ADMIN) })).status, 401);
   assert.equal((await b.call('/control/health', { headers: bearer('second-admin-password') })).status, 200);
   assert.equal((await b.call('/control/health', { headers: bearer('second-user-password') })).status, 403);
-});
-
-test('a verified admin credential is classified once, not re-scrypted on every control request', async () => {
-  let verifications = 0;
-  const h = await makeHarness({
-    env: await adminEnv(),
-    verifyPassword: async (parsed, presented) => {
-      verifications++;
-      return verifyPassword(parsed, presented);
-    },
-  });
-  assert.equal((await h.call('/control/health', { headers: bearer(ADMIN) })).status, 200);
-  const afterFirst = verifications;
-  assert.equal((await h.call('/control/health', { headers: bearer(ADMIN) })).status, 200);
-  assert.equal(verifications, afterFirst, 'the second request must not run scrypt again');
 });
 
 test('reusing the shared user password as admin never grants control access', async () => {

@@ -3,7 +3,7 @@ import { test } from 'node:test';
 import { EVENTS_MAX, appendEvent, buildEvent, listEvents } from '../../src/events.js';
 import { failClosed } from '../../src/store/index.js';
 import { createMemoryStore } from '../../src/store/memory.js';
-import { PASSWORD, WRONG_PASSWORD, bearer } from '../helpers/fixtures.js';
+import { PASSWORD, WRONG_PASSWORD, bearer, fakeClock } from '../helpers/fixtures.js';
 import { makeHarness } from '../helpers/harness.js';
 
 test('auth failures are recorded with the display source (IPv4 address or IPv6 /64)', async () => {
@@ -27,9 +27,10 @@ test('auth failures are recorded with the display source (IPv4 address or IPv6 /
 });
 
 test('the failure that triggers a block says so; pre-auth rejections are not recorded', async () => {
-  const h = await makeHarness({ env: { AUTH_MAX_FAILURES: '2', AUTH_BACKOFF_BASE_MS: '1', AUTH_BACKOFF_MAX_MS: '1' } });
+  const clock = fakeClock();
+  const h = await makeHarness({ clock, env: { AUTH_MAX_FAILURES: '2', AUTH_BACKOFF_BASE_MS: '1', AUTH_BACKOFF_MAX_MS: '1' } });
   await h.call('/control/health', { headers: bearer(WRONG_PASSWORD) });
-  await new Promise((r) => setTimeout(r, 5));
+  clock.advance(5);
   await h.call('/control/health', { headers: bearer(WRONG_PASSWORD) });
   await h.call('/control/health', { headers: bearer(WRONG_PASSWORD) }); // 429, not recorded
   await h.call('/control/health'); // 401 missing_credentials, not recorded
