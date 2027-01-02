@@ -462,7 +462,7 @@ Recorded after the response (non-streaming) or at stream end, via `waitUntil`, a
 `addUsage` statement adding `n` to the `usage_daily` row (UTC day, provider, model, metric) for
 metrics `requests`,
 `errors`, `prompt_tokens`, `completion_tokens`, `cached_tokens`, `cache_write_tokens`,
-`reasoning_tokens`, `images`, `cost_nusd` (integer nano-USD), `cost_exact` (provider-reported count),
+`cache_write_12h_tokens` (the 12-hour part of `cache_write_tokens`), `reasoning_tokens`, `images`, `cost_nusd` (integer nano-USD), `cost_exact` (provider-reported count),
 `cost_estimated`, `cost_unknown`, and `usage_missing` (a billable request that reported no
 usage); only non-zero metrics are written. The same statement deletes days older than 400 days
 (UTC) through the primary key in a bounded batch of up to 1000 rows per write, so a large
@@ -472,17 +472,18 @@ and never deadlock (§2); totals beyond 2^53 − 1 are skipped as malformed when
 
 Cost per request, in priority order:
 1. provider-reported (`usage.cost` from OpenRouter; OpenRouter credits are USD) → `exact`;
-2. price table (USD per 1M tokens: `input`, `output`, `cache_read`, `cache_write`; optional
+2. price table (USD per 1M tokens: `input`, `output`, `cache_read`, `cache_write`, `cache_write_12h`; optional
    prompt-size `tiers`) with uncached prompt = `prompt_tokens − cached_tokens − cache_write_tokens
-   − image_input_tokens` → `estimated`; image models also price `image_input_tokens` at
+   − image_input_tokens`, and `cache_write_12h_tokens` priced at `cache_write_12h` instead of
+   `cache_write` → `estimated`; image models also price `image_input_tokens` at
    `image_input` and `text_output_tokens` at `text_output` (taken out of `completion_tokens`,
    whose rest is image output at `output`);
 3. otherwise `unknown` — tokens still counted, cost not added, request counted in `cost_unknown`.
    This includes a table entry past its `valid_until` date (announced price changes), and a
    response with no usage at all (`usage_missing` counted).
 
-Price-table entry fields: `provider`, `input`, `output`, `cache_read`, `cache_write` (USD per
-1M tokens; null = unknown), `assumed` (an array naming the price fields derived from a multiplier
+Price-table entry fields: `provider`, `input`, `output`, `cache_read`, `cache_write`,
+`cache_write_12h` (OpenAI models with 12-hour writes) (USD per 1M tokens; null = unknown), `assumed` (an array naming the price fields derived from a multiplier
 rather than published, e.g. `["cache_write"]`), `tiers` (prices `above_prompt_tokens`),
 `valid_until`, `context_length`, `max_output`, `image_input` and `text_output` (image models), `sampling` (false = model rejects non-default
 temperature/top_p), and `priced: false` for a model listed without prices (never estimated; for
@@ -710,9 +711,9 @@ JSON responses and stream events scrub configured secrets; errors and usage labe
 See `SECURITY.md` for test evidence and the route matrix.
 
 OpenAI pricing comes from [official API pricing](https://developers.openai.com/api/docs/pricing), fetched 2026-10-29.
-The table records Standard input, output, cached input, 30-minute writes and published long-context tiers.
+The table records Standard input, output, cached input, 30-minute and 12-hour writes and published long-context tiers.
 Unknown context and output limits remain null.
-Costs remain estimates; regional premiums, other service tiers and 12-hour writes can differ.
+Costs remain estimates; regional premiums and other service tiers can differ.
 `gpt-6-luna` is the OpenAI smoke model; `openrouter/free` is the OpenRouter smoke model.
 
 Missing credentials return 401 even during misconfiguration.
