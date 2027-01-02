@@ -259,6 +259,28 @@ const CASES = [
       assert.deepEqual(await store.listEvents(2), texts.slice(-2).reverse());
       await assert.rejects(store.appendEvent('{"truncated', 5));
       assert.deepEqual(await store.listEvents(200), texts.slice(-5).reverse());
+      for (const bad of [0, -1, 1.5]) await assert.rejects(store.listEvents(bad), TypeError, String(bad));
+    },
+  ],
+  [
+    'events: optional kind filter returns newest matching JSON objects up to max',
+    async ({ store }) => {
+      const rows = [
+        '{"i":1,"kind":"auth"}',
+        '{"i":2,"kind":"upstream"}',
+        '"not-an-object"',
+        '{"i":3,"kind":123}',
+        '["array"]',
+        '{"i":4,"kind":"gateway"}',
+        '{"i":5,"kind":"auth"}',
+        '{"i":6,"kind":"upstream"}',
+      ];
+      for (const r of rows) await store.appendEvent(r, 20);
+      assert.deepEqual(await store.listEvents(1, 'auth'), ['{"i":5,"kind":"auth"}']);
+      assert.deepEqual(await store.listEvents(5, 'auth'), ['{"i":5,"kind":"auth"}', '{"i":1,"kind":"auth"}']);
+      assert.deepEqual(await store.listEvents(5, 'upstream'), ['{"i":6,"kind":"upstream"}', '{"i":2,"kind":"upstream"}']);
+      assert.deepEqual(await store.listEvents(5, '123'), [], 'numeric kind must not match string filter');
+      assert.deepEqual(await store.listEvents(5, 'missing'), []);
     },
   ],
   [

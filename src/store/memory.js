@@ -213,13 +213,28 @@ export function createMemoryStore() {
       if (events.length > max) events = events.slice(events.length - max);
     },
 
-    /** @param {number} max */
-    async listEvents(max) {
-      checkMs(max);
-      return events
-        .slice(-max)
-        .reverse()
-        .map((e) => e.event);
+    /** @param {number} max @param {string} [kind] */
+    async listEvents(max, kind) {
+      const limit = checkCount(max);
+      if (kind === undefined) {
+        return events
+          .slice(-limit)
+          .reverse()
+          .map((e) => e.event);
+      }
+      const wanted = checkText(kind);
+      /** @type {string[]} */
+      const out = [];
+      for (let i = events.length - 1; i >= 0 && out.length < limit; i--) {
+        const raw = events[i].event;
+        try {
+          const parsed = JSON.parse(raw);
+          if (parsed && typeof parsed === 'object' && !Array.isArray(parsed) && parsed.kind === wanted) out.push(raw);
+        } catch {
+          // skip malformed entries
+        }
+      }
+      return out;
     },
 
     /** Every row, table by table, in the Postgres column names (tests only). */

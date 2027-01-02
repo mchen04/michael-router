@@ -132,12 +132,11 @@ FROM cur WHERE u.source = cur.source AND (cur.inflight > 0 OR cur.penalized)`,
 
   authFailure: `WITH sweep AS (
   DELETE FROM michael_router.auth_sources d
-  WHERE d.source IN (
-    SELECT x.source FROM michael_router.auth_sources x
+  WHERE d.ctid = ANY(ARRAY(
+    SELECT x.ctid FROM michael_router.auth_sources x
     WHERE x.expires_ms < $2 AND x.source <> $1
     ORDER BY x.expires_ms LIMIT $6
-    FOR UPDATE SKIP LOCKED)
-  AND d.expires_ms < $2
+    FOR UPDATE SKIP LOCKED))
 )
 INSERT INTO michael_router.auth_sources AS a
   (source, failures, failures_until_ms, strikes, strikes_until_ms, inflight, inflight_until_ms, expires_ms)
@@ -214,6 +213,10 @@ WHERE d.id IN (
   FOR UPDATE SKIP LOCKED)`,
 
   listEvents: 'SELECT event::text AS event FROM michael_router.events ORDER BY id DESC LIMIT $1',
+
+  listEventsByKind: `SELECT event::text AS event FROM michael_router.events
+WHERE json_typeof(event) = 'object' AND json_typeof(event->'kind') = 'string' AND event->>'kind' = $2
+ORDER BY id DESC LIMIT $1`,
 });
 
 /**
@@ -430,8 +433,11 @@ export function createPostgresStore(config, { onPool, max = POOL_MAX, statementT
       });
     },
 
-    async listEvents(max) {
-      const { rows } = await query(SQL.listEvents, [checkMs(max)]);
+    async listEvents(max, kind) {
+      const limit = checkCount(max);
+      const { rows } = kind === undefined
+        ? await query(SQL.listEvents, [limit])
+        : await query(SQL.listEventsByKind, [limit, text(kind)]);
       return rows.map((r) => String(r.event));
     },
 
