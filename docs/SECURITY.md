@@ -630,7 +630,7 @@ The copy script accepts all five fallback names through its existing scoped mani
 No fallback key is sent to clients or written to usage.
 Usage records only `key_slot_1_requests` or `key_slot_2_requests` for the final attempt.
 
-Retry once for HTTP 401, 402, 403 or 429 with clear billing or exhausted-credit evidence.
+Retry once for HTTP 402, Anthropic's HTTP 400 low-credit balance diagnostic, or HTTP 401/403/429 with clear billing or exhausted-credit evidence (including `insufficient_quota` in error `type`/`status` and `/v1/files` billing refusals).
 The classifier accepts credit, billing, payment, balance, insufficient-quota, and exhausted, daily or monthly quota errors.
 It rejects plain rate limits, ambiguous quota errors, generic authentication failures, network errors and timeouts.
 The two attempts share a deadline, and the first error body remains internal.

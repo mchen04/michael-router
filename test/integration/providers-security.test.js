@@ -331,6 +331,62 @@ test('configuration details require a verified password and never bypass the sha
   assert.ok(details.text.includes('OPENAI_API_KEY_2'));
 });
 
+test('HTTP 402 Payment Required retries slot 2 even without billing keywords', async () => {
+  const h = await harness();
+  answer = (req, res) => { if (requests.length === 1) { res.writeHead(402); res.end('{"error":{"code":"insufficient_funds","message":"Top up your account."}}'); } else success(req, res); };
+  assert.equal((await chat(h, 'gpt-6-luna')).status, 200);
+  assert.equal(requests.length, 2);
+});
+
+test('Anthropic HTTP 400 low-credit and OpenAI signals-only insufficient_quota retry slot 2', async () => {
+  const h = await harness();
+  const lowCredit = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  for (const stream of [false, true]) {
+    requests = [];
+    answer = (req, res) => {
+      if (req.headers['x-api-key'] === primary) {
+        res.writeHead(400, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: lowCredit } }));
+      } else if (stream) {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        res.end('event: message_start\ndata: {"type":"message_start","message":{"id":"m1","usage":{"input_tokens":1,"output_tokens":0}}}\n\nevent: content_block_delta\ndata: {"type":"content_block_delta","index":0,"delta":{"type":"text_delta","text":"ok "}}\n\nevent: message_delta\ndata: {"type":"message_delta","delta":{"stop_reason":"end_turn"},"usage":{"output_tokens":1}}\n\nevent: message_stop\ndata: {"type":"message_stop"}\n\n');
+      } else success(req, res);
+    };
+    const r = await chat(h, 'claude-haiku-5-5', { stream });
+    assert.equal(r.status, 200, `claude low-credit stream=${stream}`);
+    assert.equal(requests.length, 2);
+    assert.equal(requests[1].headers['x-api-key'], fallback);
+  }
+  // Unrelated Claude 400 invalid_request_error must NOT retry slot 2.
+  requests = [];
+  answer = (_req, res) => { res.writeHead(400); res.end(JSON.stringify({ type: 'error', error: { type: 'invalid_request_error', message: 'messages: field required' } })); };
+  assert.equal((await chat(h, 'claude-haiku-5-5')).status, 400);
+  assert.equal(requests.length, 1);
+
+  // OpenAI 429 where insufficient_quota appears only in error.type (info.signals).
+  for (const [path, body] of [
+    ['/v1/chat/completions', { model: 'gpt-6-luna', messages: [{ role: 'user', content: 'hi' }] }],
+    ['/v1/images/generations', { model: 'gpt-image-2', prompt: 'hi' }],
+    ['/v1/decisions', { model: 'gpt-6-luna', items: [] }],
+    ['/v1/responses', { model: 'gpt-6-luna', input: 'hi' }],
+  ]) {
+    requests = [];
+    answer = (req, res) => {
+      if (req.headers.authorization === `Bearer ${primary}`) {
+        res.writeHead(429, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ error: { code: 'organization_spend_limit_exceeded', type: 'insufficient_quota', message: 'Hard limit reached.' } }));
+      } else if (path === '/v1/images/generations') {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ created: 1, data: [{ b64_json: 'AAAA' }] }));
+      } else success(req, res);
+    };
+    const r = await h.call(path, { method: 'POST', headers: bearer(), body: JSON.stringify(body) });
+    assert.equal(r.status, 200, path);
+    assert.equal(requests.length, 2, path);
+    assert.equal(requests[1].headers.authorization, `Bearer ${fallback}`, path);
+  }
+});
+
 test('routed upstream requests receive medium effort only for direct providers', async () => {
   const h = await harness();
   for (const [provider, , model] of providers) {

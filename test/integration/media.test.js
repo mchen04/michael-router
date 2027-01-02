@@ -250,3 +250,21 @@ test('base64, hex, and hyphen-free API keys are scrubbed from interactions and G
   assert.equal(clean.status, 200);
   assert.equal(clean.json.data[0].b64_json, bigPng);
 });
+
+test('file status and content retry GEMINI_API_KEY_2 on billing quota 429 but not plain rate limits', async () => {
+  const h = await harness();
+  for (const path of ['/v1/files/abc-1', '/v1/files/abc-1/content']) {
+    requests = [];
+    answer = (req, res) => (req.headers['x-goog-api-key'] === primary
+      ? reply(res, 429, { error: { code: 429, message: 'Quota exceeded for daily requests', status: 'RESOURCE_EXHAUSTED' } })
+      : path.endsWith('/content') ? reply(res, 200, 'video-bytes', { 'content-type': 'video/mp4' }) : reply(res, 200, { state: 'ACTIVE' }));
+    const res = await h.call(path, { headers: bearer() });
+    assert.equal(res.status, 200, path);
+    assert.equal(requests.length, 2, path);
+    assert.equal(requests[1].headers['x-goog-api-key'], fallback, path);
+  }
+  requests = [];
+  answer = (_req, res) => reply(res, 429, { error: { code: 429, message: 'Too many requests', status: 'RESOURCE_EXHAUSTED' } });
+  assert.equal((await h.call('/v1/files/abc-1', { headers: bearer() })).status, 502);
+  assert.equal(requests.length, 1);
+});

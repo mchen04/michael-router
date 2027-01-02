@@ -465,6 +465,23 @@ test('a client disconnect before any response never starts another provider', as
   await h.settle();
 });
 
+test('Anthropic HTTP 400 low-credit error retries ANTHROPIC_API_KEY_2 on automatic before advancing', async (t) => {
+  const lowCredit = 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.';
+  const { h, calls } = await setup(t, (call) => {
+    if (call.provider === 'claude' && call.headers['x-api-key'] === 'claude-key-primary') return claudeError(lowCredit);
+    return ok(call.provider);
+  }, { env: { ANTHROPIC_API_KEY: 'claude-key-primary', ANTHROPIC_API_KEY_2: 'claude-key-backup' } });
+  const r = await post(h);
+  assert.equal(r.status, 200);
+  assert.equal(r.headers.get('x-router-provider'), 'claude');
+  assert.equal(r.headers.get('x-router-fallback'), '');
+  assert.deepEqual(calls.map((c) => [c.provider, c.headers['x-api-key']]), [
+    ['claude', 'claude-key-primary'],
+    ['claude', 'claude-key-backup'],
+  ]);
+  await h.settle();
+});
+
 test('automatic reaches Morph in order and streams its concrete model', async (t) => {
   const { h, calls } = await setup(t, (call) => call.provider === 'morph' ? sse([chunk(), '[DONE]']) : error(503));
   const r = await post(h, { stream: true });
