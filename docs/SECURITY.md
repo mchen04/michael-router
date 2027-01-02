@@ -610,8 +610,8 @@ If authentication cannot run, a presented credential receives only a generic 503
 | Finding | Fix and evidence |
 | --- | --- |
 | Configuration errors exposed variable names before authentication | Return 401 without credentials; verify the password and limiter before naming invalid variables |
-| Paid OpenRouter models and caller-selected alternatives could spend credits | Reject paid names and caller `models`, `route`, `preset` and `plugins`; tests assert zero upstream calls |
-| Caller provider preferences could permit paid routing | Force one free model, disable provider fallback, and cap prompt, completion, request and image prices at zero |
+| Paid OpenRouter models and caller-selected alternatives could spend credits | Allow only `openrouter/free` or plain `vendor/model:free` (no chained modifiers or presets); reject paid routing, search, media, and server-tool fields case-insensitively; allow only `text` modality, client function tools without `:` names, and `text`/non-PDF `image_url` content parts; tests assert zero upstream calls |
+| Caller provider preferences could permit paid routing | Force one free model, disable provider fallback, and cap prompt, completion, request, image and audio prices at zero |
 | A provider key inside a requested model could enter usage records or reflected responses | Scrub usage labels, gateway messages, upstream codes and content type by pattern; scrub configured keys from JSON string values and keys and from stream events (§5) |
 | Cross-site requests carrying a valid bearer could reach the handler | Reject foreign or null origins and `Sec-Fetch-Site: cross-site` after authentication; never grant CORS access |
 | Verified-password cache used ordinary string equality | Compare cached fixed-size HMAC digests with `timingSafeEqual` |

@@ -306,7 +306,7 @@ committed row, so each request gets a distinct inflight and failure count.
 
 1. exactly `automatic` → the ordered chain in `src/routing.js`, before explicit routing
 2. `kimi-k3.1-pro` or `deepseek-v4.1-flash` → `morph`; translate through the included model table. The two legacy aliases remain accepted; other legacy variants return 400 `model_not_allowed`
-3. contains `/` → `openrouter`; require `:free` suffix or exactly `openrouter/free`, otherwise 400 `model_not_allowed`
+3. contains `/` → `openrouter`; allow only `openrouter/free` or a plain `vendor/model:free` slug without modifiers or presets, otherwise 400 `model_not_allowed`
 4. starts with `claude-` → `claude`
 5. starts with `gemini-` → `gemini`
 6. starts with `gpt-` or matches `^o\d` → `openai`
@@ -325,8 +325,11 @@ Automatic selection skips it. The legacy aliases are exactly `morph-kimik31` and
   not ask for it, the usage-only chunk — `choices: []` with `usage` — is removed from the client
   stream). OpenRouter already returns usage and `usage.cost` on every response (its
   `usage.include` flag is deprecated).
-- OpenRouter rejects caller `models`, `route`, `preset` and `plugins`.
-  It forces `models: [model]`, `provider.allow_fallbacks: false`, and zero `provider.max_price` for prompt, completion, request and image.
+- OpenRouter rejects paid routing, search, media, and server-tool fields case-insensitively;
+  allows only `text` `modalities`, client function tools without `:` names (`auto`/`none`/`required`
+  for string `tool_choice`), and `text`/non-PDF `image_url` message content parts; and forces
+  `models: [model]`, `provider.allow_fallbacks: false`, and zero `provider.max_price` for prompt,
+  completion, request, image and audio.
   See [OpenRouter provider selection](https://openrouter.ai/docs/guides/routing/provider-selection#max-price), checked 2026-10-29.
 - `claude` goes through the Messages adapter (§5.5).
 - Upstream headers: `content-type: application/json`, the provider auth header, and

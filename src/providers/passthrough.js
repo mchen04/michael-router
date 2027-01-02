@@ -176,6 +176,112 @@ export const openai = {
   prepareImages,
 };
 
+const OPENROUTER_BLOCKED_FIELDS = new Set([
+  'models',
+  'route',
+  'plugins',
+  'preset',
+  'presets',
+  'web_search_options',
+  'web_search',
+  'x_search',
+  'search_parameters',
+  'image_config',
+  'audio',
+  'output_modalities',
+  'server_tool_config',
+  'built_in_tools',
+  'server_tools',
+  'max_tool_calls',
+  'stop_server_tools_when',
+  'max_price',
+  'extra_body',
+  'input',
+]);
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+const TOOL_CHOICE_STRINGS = new Set(['auto', 'none', 'required']);
+const TEXT_PART_KEYS = new Set(['type', 'text', 'cache_control']);
+const IMAGE_PART_KEYS = new Set(['type', 'image_url', 'cache_control']);
+const IMAGE_URL_OBJ_KEYS = new Set(['url', 'detail']);
+
+/** @param {unknown} name */
+const validClientToolName = (name) => typeof name === 'string' && name.length > 0 && !name.includes(':');
+
+/** @param {unknown} raw */
+function safeOpenRouterImageUrl(raw) {
+  const url = typeof raw === 'string' ? raw : isObject(raw) && Object.keys(raw).every((k) => IMAGE_URL_OBJ_KEYS.has(k)) && typeof raw.url === 'string' ? raw.url : null;
+  if (!url) return false;
+  if (/^data:image\/(?:png|jpeg|jpg|gif|webp);base64,/i.test(url)) return true;
+  try {
+    const parsed = new URL(url);
+    return (parsed.protocol === 'https:' || parsed.protocol === 'http:') && !/\.pdf$/i.test(parsed.pathname);
+  } catch {
+    return false;
+  }
+}
+
+/** @param {Record<string, any>} body */
+function assertOpenRouterFreeRequest(body) {
+  for (const key of Object.keys(body)) {
+    if (DANGEROUS_KEYS.has(key) || OPENROUTER_BLOCKED_FIELDS.has(key.toLowerCase())) {
+      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter model fallbacks, routing overrides, presets, search, media generation and paid plugins are disabled.');
+    }
+  }
+  if (isObject(body.provider) && Object.keys(body.provider).some((key) => DANGEROUS_KEYS.has(key))) {
+    throw new GatewayError(400, 'model_not_allowed', 'Invalid OpenRouter provider preferences.');
+  }
+  if (body.modalities !== undefined && body.modalities !== null) {
+    if (!Array.isArray(body.modalities) || !body.modalities.every((m) => m === 'text')) {
+      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter allows only text output modality.');
+    }
+  }
+  if (body.tools !== undefined && body.tools !== null) {
+    if (!Array.isArray(body.tools) || !body.tools.every((t) => isObject(t) && t.type === 'function' && isObject(t.function) && validClientToolName(t.function.name))) {
+      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter allows only client function tools; server tools are disabled.');
+    }
+  }
+  if (body.tool_choice !== undefined && body.tool_choice !== null) {
+    const okChoice =
+      (typeof body.tool_choice === 'string' && TOOL_CHOICE_STRINGS.has(body.tool_choice)) ||
+      (isObject(body.tool_choice) && body.tool_choice.type === 'function' && isObject(body.tool_choice.function) && validClientToolName(body.tool_choice.function.name));
+    if (!okChoice) {
+      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter allows only auto, none, required, or client function tool_choice values.');
+    }
+  }
+  if (body.functions !== undefined && body.functions !== null) {
+    if (!Array.isArray(body.functions) || !body.functions.every((f) => isObject(f) && validClientToolName(f.name))) {
+      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter allows only client function definitions.');
+    }
+  }
+  if (body.function_call !== undefined && body.function_call !== null) {
+    const okCall =
+      (typeof body.function_call === 'string' && (body.function_call === 'auto' || body.function_call === 'none')) ||
+      (isObject(body.function_call) && validClientToolName(body.function_call.name));
+    if (!okCall) {
+      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter allows only auto, none, or client function_call values.');
+    }
+  }
+  if (Array.isArray(body.messages)) {
+    for (const msg of body.messages) {
+      if (!isObject(msg) || msg.content === undefined || msg.content === null || typeof msg.content === 'string') continue;
+      if (!Array.isArray(msg.content)) {
+        throw new GatewayError(400, 'model_not_allowed', 'OpenRouter message content must be a string or an array of text/image_url parts.');
+      }
+      for (const part of msg.content) {
+        if (!isObject(part)) {
+          throw new GatewayError(400, 'model_not_allowed', 'OpenRouter allows only text and safe image_url content parts.');
+        }
+        const keys = Object.keys(part);
+        const okText = part.type === 'text' && typeof part.text === 'string' && keys.every((k) => TEXT_PART_KEYS.has(k));
+        const okImage = part.type === 'image_url' && keys.every((k) => IMAGE_PART_KEYS.has(k)) && safeOpenRouterImageUrl(part.image_url);
+        if (!okText && !okImage) {
+          throw new GatewayError(400, 'model_not_allowed', 'OpenRouter allows only text and safe image_url content parts; file, PDF, audio and video parts are disabled.');
+        }
+      }
+    }
+  }
+}
+
 /** @type {PassthroughProvider} */
 export const openrouter = {
   chatPath: '/api/v1/chat/completions',
@@ -183,11 +289,9 @@ export const openrouter = {
   verifyRequest: (baseUrl, key) => ({ url: `${baseUrl}/api/v1/key`, headers: bearer(key) }),
   keyInvalid: () => false,
   prepare(body) {
-    if (['models', 'route', 'plugins', 'preset'].some((name) => Object.hasOwn(body, name))) {
-      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter model fallbacks, routing overrides, presets and paid plugins are disabled.');
-    }
+    assertOpenRouterFreeRequest(body);
     const provider = isObject(body.provider) ? body.provider : {};
-    const payload = JSON.stringify({ ...body, models: [body.model], provider: { ...provider, allow_fallbacks: false, max_price: { prompt: 0, completion: 0, request: 0, image: 0 } } });
+    const payload = JSON.stringify({ ...body, models: [body.model], provider: { ...provider, allow_fallbacks: false, max_price: { prompt: 0, completion: 0, request: 0, image: 0, audio: 0 } } });
     return { payload, stream: body.stream === true, stripUsageOnly: false };
   },
   usage: normalizeUsage,

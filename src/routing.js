@@ -8,6 +8,7 @@ export const INCLUDED_MODELS = Object.freeze({
 });
 
 const GEMINI_IMAGE_MODEL = /^gemini-(?:nano-banana-[a-z0-9.-]+|[a-z0-9.-]+-image(?:-preview)?)$/;
+const OPENROUTER_FREE_MODEL = /^[A-Za-z0-9][A-Za-z0-9._-]*\/[A-Za-z0-9][A-Za-z0-9._+-]*:free$/;
 
 export const MODEL_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._:/@+-]{0,127}$/;
 
@@ -41,8 +42,8 @@ export function routeModel(name) {
     throw new GatewayError(400, 'model_not_allowed', 'Included models accept only: ' + Object.keys(INCLUDED_MODELS).join(', ') + '.');
   }
   if (model.includes('/')) {
-    if (model !== 'openrouter/free' && !model.endsWith(':free')) {
-      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter accepts only models ending in :free or openrouter/free.');
+    if (model !== 'openrouter/free' && (!OPENROUTER_FREE_MODEL.test(model) || /^openrouter\//i.test(model))) {
+      throw new GatewayError(400, 'model_not_allowed', 'OpenRouter accepts only "openrouter/free" or "vendor/model:free" without modifiers or presets.');
     }
     return { provider: 'openrouter', model };
   }

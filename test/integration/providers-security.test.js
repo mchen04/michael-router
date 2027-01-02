@@ -69,21 +69,93 @@ for (const stream of [false, true]) test(`OpenAI forwards chat with streaming=${
 
 test('OpenRouter refuses paid names and caller-supplied paid alternatives without any upstream call', async () => {
   const h = await harness();
-  for (const model of ['openrouter/auto', 'openai/gpt-6-astra', 'vendor/paid', 'vendor/free:free:online']) {
+  for (const model of [
+    'openrouter/auto',
+    'openrouter/auto:free',
+    'openai/gpt-6-astra',
+    'vendor/paid',
+    'vendor/free:free:online',
+    'vendor/model:online:free',
+    'vendor/model:nitro:free',
+    'vendor/model:floor:free',
+    'vendor/model:exacto:free',
+    'vendor/model@preset/paid:free',
+    'vendor/a/b:free',
+    'vendor/:free',
+  ]) {
     const result = await chat(h, model);
     assert.equal(result.status, 400, model);
-    assert.equal(result.json.error.code, 'model_not_allowed');
+    assert.equal(result.json.error.code, 'model_not_allowed', model);
   }
-  for (const extra of [{ models: ['vendor/paid'] }, { route: 'fallback' }, { plugins: [{ id: 'web' }] }, { preset: 'paid' }]) {
-    assert.equal((await chat(h, 'openrouter/free', extra)).status, 400);
+  for (const extra of [
+    { models: ['vendor/paid'] },
+    { Models: ['vendor/paid'] },
+    { route: 'fallback' },
+    { plugins: [{ id: 'web' }] },
+    { PLUGINS: [{ id: 'web' }] },
+    { preset: 'paid' },
+    { presets: ['paid'] },
+    { web_search_options: { search_context_size: 'high' } },
+    { web_search: true },
+    { x_search: { allowed_x_handles: ['openai'] } },
+    { search_parameters: { mode: 'on' } },
+    { server_tools: [{ type: 'openrouter:web_search' }] },
+    { max_tool_calls: 5 },
+    { stop_server_tools_when: { max_cost: 5 } },
+    { max_price: 100 },
+    { extra_body: { plugins: [{ id: 'web' }] } },
+    { output_modalities: ['image'] },
+    { input: [{ role: 'user', content: [{ type: 'input_file', file_data: 'data:application/pdf;base64,AA==' }] }] },
+    { image_config: { aspect_ratio: '16:9' } },
+    { audio: { voice: 'alloy', format: 'mp3' } },
+    { modalities: ['text', 'image'] },
+    { modalities: ['audio'] },
+    { tools: [{ type: 'openrouter:web_search' }] },
+    { tools: [{ type: 'openrouter:web_fetch' }] },
+    { tools: [{ type: 'openrouter:image_generation' }] },
+    { tools: [{ type: 'openrouter:advisor', model: 'anthropic/claude-opus-4' }] },
+    { tools: [{ type: 'web_search_preview' }] },
+    { tools: [{ type: 'function', function: { name: 'openrouter:web_search' } }] },
+    { tool_choice: 'openrouter:web_search' },
+    { tool_choice: '' },
+    { tool_choice: { type: 'openrouter:web_search' } },
+    { tool_choice: { type: 'function', function: { name: 'openrouter:web_search' } } },
+    { functions: [{ name: 'openrouter:web_search' }] },
+    { function_call: { name: 'openrouter:web_search' } },
+    { messages: [{ role: 'user', content: [{ type: 'file', file: { filename: 'a.pdf', file_data: 'data:application/pdf;base64,AA==' } }] }] },
+    { messages: [{ role: 'user', content: [{ type: 'input_file', file_data: 'data:application/pdf;base64,AA==' }] }] },
+    { messages: [{ role: 'user', content: [{ type: 'file_url', file_url: { url: 'https://example.com/a.pdf' } }] }] },
+    { messages: [{ role: 'user', content: [{ type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: 'AA==' } }] }] },
+    { messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'data:application/pdf;base64,AA==' } }] }] },
+    { messages: [{ role: 'user', content: [{ type: 'image_url', image_url: { url: 'https://example.com/report.pdf' } }] }] },
+    { messages: [{ role: 'user', content: [{ type: 'input_audio', input_audio: { data: 'AA==', format: 'wav' } }] }] },
+    { messages: [{ role: 'user', content: [{ type: 'video_url', video_url: { url: 'https://example.com/v.mp4' } }] }] },
+    { messages: [{ role: 'user', content: { type: 'file', file: { file_data: 'data:application/pdf;base64,AA==' } } }] },
+  ]) {
+    const result = await chat(h, 'openrouter/free', extra);
+    assert.equal(result.status, 400, JSON.stringify(extra));
+    assert.equal(result.json.error.code, 'model_not_allowed', JSON.stringify(extra));
   }
+  const protoResult = await h.call('/v1/chat/completions', {
+    method: 'POST',
+    headers: bearer(),
+    body: '{"model":"openrouter/free","__proto__":{"plugins":[{"id":"web"}]},"messages":[{"role":"user","content":"hi"}]}',
+  });
+  assert.equal(protoResult.status, 400);
+  assert.equal(protoResult.json.error.code, 'model_not_allowed');
   assert.equal(requests.length, 0);
 });
 
 test('OpenRouter locks provider prices and alternatives even when the caller supplies a conflicting guard', async () => {
   const h = await harness();
-  assert.equal((await chat(h, 'vendor/model:free', { provider: { max_price: { prompt: 100 }, allow_fallbacks: true } })).status, 200);
-  assert.deepEqual(requests[0].body.provider.max_price, { prompt: 0, completion: 0, request: 0, image: 0 });
+  assert.equal((await chat(h, 'vendor/model:free', {
+    provider: { max_price: { prompt: 100 }, allow_fallbacks: true },
+    modalities: ['text'],
+    tools: [{ type: 'function', function: { name: 'lookup', parameters: { type: 'object' } } }],
+    tool_choice: { type: 'function', function: { name: 'lookup' } },
+    messages: [{ role: 'user', content: [{ type: 'text', text: 'describe' }, { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } }] }],
+  })).status, 200);
+  assert.deepEqual(requests[0].body.provider.max_price, { prompt: 0, completion: 0, request: 0, image: 0, audio: 0 });
   assert.equal(requests[0].body.provider.allow_fallbacks, false);
   assert.deepEqual(requests[0].body.models, ['vendor/model:free']);
 });
