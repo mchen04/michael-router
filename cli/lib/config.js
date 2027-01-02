@@ -124,9 +124,6 @@ export async function atomicWrite(paths, file, data) {
 /** @param {Paths} paths @param {{url: string}} config */
 export const writeConfig = (paths, config) => atomicWrite(paths, paths.config, `${JSON.stringify({ url: config.url }, null, 2)}\n`);
 
-/** @param {Paths} paths @param {string} password */
-export const writeCredentials = (paths, password) => atomicWrite(paths, paths.credentials, password);
-
 /** @param {Paths} paths @returns {Promise<boolean>} whether a file was removed */
 export async function deleteCredentials(paths) {
   try {

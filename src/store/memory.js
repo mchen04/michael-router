@@ -175,13 +175,6 @@ export function createMemoryStore() {
     },
 
     /** @param {string} fromDay @param {string} toDay */
-    async readUsage(fromDay, toDay) {
-      checkDay(fromDay);
-      checkDay(toDay);
-      return [...usage.values()].filter((r) => r.day >= fromDay && r.day <= toDay).map((r) => ({ ...r }));
-    },
-
-    /** @param {string} fromDay @param {string} toDay */
     async readUsageSummary(fromDay, toDay) {
       checkDay(fromDay);
       checkDay(toDay);

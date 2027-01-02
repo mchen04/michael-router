@@ -10,7 +10,7 @@ import { Readable } from 'node:stream';
 import { after, test } from 'node:test';
 import { parseArgv } from '../../cli/lib/args.js';
 import { COMMANDS } from '../../cli/lib/commands.js';
-import { configPaths, readCredentials, writeConfig, writeCredentials } from '../../cli/lib/config.js';
+import { configPaths, readCredentials, writeAdminCredentials, writeConfig } from '../../cli/lib/config.js';
 import { EXIT } from '../../cli/lib/errors.js';
 import { createClient, normalizeUrl } from '../../cli/lib/http.js';
 import { promptHidden, readSecret } from '../../cli/lib/prompt.js';
@@ -178,14 +178,14 @@ test('atomic 0600 writes: dir tightened to 0700, files replaced by rename (never
   assert.equal(configPaths({ HOME: home, XDG_CONFIG_HOME: 'relative' }).dir, paths.dir, 'a relative XDG_CONFIG_HOME is ignored');
 
   await mkdir(paths.dir, { recursive: true, mode: 0o755 });
-  await writeFile(paths.credentials, 'old', { mode: 0o644 });
-  const before = await lstat(paths.credentials);
-  await writeCredentials(paths, 'pw-SENTINEL-atomic');
-  const afterWrite = await lstat(paths.credentials);
+  await writeFile(paths.adminCredentials, 'old', { mode: 0o644 });
+  const before = await lstat(paths.adminCredentials);
+  await writeAdminCredentials(paths, 'pw-SENTINEL-atomic');
+  const afterWrite = await lstat(paths.adminCredentials);
   assert.notEqual(afterWrite.ino, before.ino, 'a new file was renamed into place');
   assert.equal(afterWrite.mode & 0o777, 0o600);
   assert.equal((await lstat(paths.dir)).mode & 0o777, 0o700);
-  assert.equal(await readFile(paths.credentials, 'utf8'), 'pw-SENTINEL-atomic');
+  assert.equal(await readFile(paths.adminCredentials, 'utf8'), 'pw-SENTINEL-atomic');
 
   // A symlink planted at the target is replaced, and its destination is never written.
   const outside = path.join(home, 'outside.txt');
@@ -196,10 +196,9 @@ test('atomic 0600 writes: dir tightened to 0700, files replaced by rename (never
   assert.ok((await lstat(paths.config)).isFile());
   assert.equal((await lstat(paths.config)).mode & 0o777, 0o600);
   assert.deepEqual(JSON.parse(await readFile(paths.config, 'utf8')), { url: 'https://router.example.com' });
-  assert.deepEqual((await readdir(paths.dir)).sort(), ['config.json', 'credentials']);
+  assert.deepEqual((await readdir(paths.dir)).sort(), ['admin-credentials', 'config.json']);
 
   // Reading never follows a symlink.
-  await rm(paths.credentials);
   await symlink(outside, paths.credentials);
   await assert.rejects(readCredentials(paths, () => {}), /symbolic link/);
 });

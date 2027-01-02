@@ -18,8 +18,6 @@ import { DONE, SSELimitError, createSSEParser, serializeJson } from './sse.js';
 import { normalizeDecisionUsage, normalizeImageUsage, normalizeResponseUsage, recordUsage } from './usage.js';
 import { VERSION } from './version.js';
 
-export { retryableBilling } from './routing.js';
-
 export const MAX_BODY_BYTES = 4 * 1024 * 1024;
 export const UPSTREAM_TIMEOUT_MS = 295_000;
 export const AUTOMATIC_TIMEOUT_MS = UPSTREAM_TIMEOUT_MS - 10_000;
@@ -136,7 +134,6 @@ function prepare(ctx, { provider, model, upstreamModel }, json, bytes) {
   return { url: baseUrl + p.chatPath, payload: r.payload, stream: r.stream, dropped: [], includeUsage: false, stripUsageOnly: r.stripUsageOnly };
 }
 
-/** @param {any} ctx @param {'claude' | 'gemini' | 'openrouter' | 'openai' | 'morph'} provider */
 /** @param {string | null} raw @param {(s: unknown) => string} redact */
 function safeContentType(raw, redact) {
   const cleaned = String(raw ?? '').replace(/[^\x20-\x7e]+/g, '').trim();
@@ -227,7 +224,6 @@ async function automaticCompletion(ctx, json) {
 
 async function chatAttempt(ctx, json, bytes, target) {
   const { provider, model } = target;
-  if (target.automatic) routeModel(model);
   const up = prepare(ctx, target, json, bytes);
   if (up.dropped.length) target.headers['x-router-dropped-params'] = up.dropped.join(', ');
 

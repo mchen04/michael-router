@@ -242,7 +242,7 @@ async function requestFile(ctx, suffix) {
         if (next?.protocol !== 'https:' || !DOWNLOAD_HOST.test(next.hostname)) throw new TypeError('fetch failed', { cause: new Error('unexpected redirect') });
         res = await fetch(next, { ...options, headers: { 'user-agent': USER_AGENT } });
       }
-      if (res.ok) return { res, target, deadline, timeoutMs };
+      if (res.ok) return { res, target, deadline };
       info = parseUpstreamError(await readText(res, ERROR_BODY_MAX_BYTES).catch(() => ''));
       if (deadline.signal.aborted || (res.status !== 403 && res.status !== 404 && !retryableBilling(res.status, info, provider))) break;
     }

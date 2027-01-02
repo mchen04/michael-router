@@ -194,12 +194,15 @@ test('admin credentials have independent scrypt, plaintext, conflict and newline
   const base = await baseEnv();
   const hash = base.ROUTER_ADMIN_PASSWORD_HASH;
   for (const ending of ['\n', '\r\n']) {
-    assert.deepEqual(loadConfig({ ...base, ROUTER_ADMIN_PASSWORD_HASH: hash + ending }).adminProblems, []);
+    const hashed = loadConfig({ ...base, ROUTER_ADMIN_PASSWORD_HASH: hash + ending });
+    assert.ok(hashed.adminPasswordHash !== null);
+    assert.equal(hashed.adminPassword, null);
     assert.equal(loadConfig({ ...base, ROUTER_ADMIN_PASSWORD_HASH: '', ROUTER_ADMIN_PASSWORD: `owner-password${ending}` }).adminPassword, 'owner-password');
   }
   for (const extra of [{ ROUTER_ADMIN_PASSWORD_HASH: '' }, { ROUTER_ADMIN_PASSWORD_HASH: 'bad' }, { ROUTER_ADMIN_PASSWORD: 'owner-password' }, { ROUTER_ADMIN_PASSWORD_HASH: '', ROUTER_ADMIN_PASSWORD: 'short' }]) {
     const config = loadConfig({ ...base, ...extra });
-    assert.ok(config.adminProblems.length);
+    assert.equal(config.adminPasswordHash, null);
+    assert.equal(config.adminPassword, null);
     assert.deepEqual(config.problems, []);
   }
   const config = loadConfig({ ...base, ROUTER_ADMIN_PASSWORD_HASH: '', ROUTER_ADMIN_PASSWORD: 'owner-password' });

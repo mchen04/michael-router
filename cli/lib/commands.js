@@ -39,8 +39,6 @@ const SAFE_WORD = /^[a-z][a-z0-9-]{0,23}$/;
 const IMAGE_EXTENSIONS = { png: 'png', jpeg: 'jpg', webp: 'webp' };
 
 /** @param {unknown} v */
-const yesNo = (v) => (v ? 'yes' : 'no');
-/** @param {unknown} v */
 const shown = (v) => (v === null || v === undefined || v === '' ? '-' : clean(v));
 
 /** @param {string} password @param {string} where */
