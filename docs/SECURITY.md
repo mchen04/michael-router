@@ -159,7 +159,7 @@ request got a 429, and that the correct password is then refused with `source_bl
   both set, or a password shorter than 12 characters), `ROUTER_SECRET` (< 32 bytes), store
   variables, or a malformed `ROUTER_FORWARD_SECRET` (< 32 bytes), limiter tunable, provider env
   key or base-URL override — makes every protected
-  route fail closed. Missing credentials return 401; configuration details require a verified password and working limiter. The static
+  route fail closed. Missing credentials return 401; configuration variable names require a verified admin credential and working limiter (unauthenticated and shared-password callers receive generic 503 messages). The static
   landing page keeps working.
 - `ROUTER_STORE=memory` is refused when `NODE_ENV=production` (set in `wrangler.jsonc` for the
   Worker) or `VERCEL` is set. There is no silent fallback to the in-process store anywhere:
@@ -671,8 +671,8 @@ Choose different passwords to keep owner access usable.
 
 `ROUTER_ADMIN_PASSWORD_HASH` and `ROUTER_ADMIN_PASSWORD` are mutually exclusive.
 Their validation matches the user variables, including one optional trailing newline.
-Missing or invalid admin settings fail closed on control routes without disabling user chat.
-The response names only admin variables, never values.
+Missing or invalid admin settings fail closed on control routes after the shared limiter check without disabling user chat.
+The response returns a generic 503 without naming environment variables.
 Both admin values enter the same redactor as user credentials, for logs, errors and replies.
 
 The CLI remains owner-only.

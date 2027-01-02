@@ -716,8 +716,8 @@ Costs remain estimates; regional premiums, other service tiers and 12-hour write
 `gpt-6-luna` is the OpenAI smoke model; `openrouter/free` is the OpenRouter smoke model.
 
 Missing credentials return 401 even during misconfiguration.
-Configuration details require both password verification and the shared limiter.
-If either cannot run, a presented credential receives a generic 503 without variable names.
+Configuration variable names require a verified admin credential and the shared limiter.
+If authentication or the limiter cannot run (or the caller holds only the shared user password), the response is a generic 503 without variable names.
 
 ## Owner credential boundary
 
